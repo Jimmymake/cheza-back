@@ -1,0 +1,46 @@
+import 'reflect-metadata';
+import { Logger, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { NestFactory } from '@nestjs/core';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import cookieParser from 'cookie-parser';
+import { AppModule } from './app.module';
+
+async function bootstrap(): Promise<void> {
+  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const logger = new Logger('Bootstrap');
+  app.useLogger(logger);
+
+  const config = app.get(ConfigService);
+  const prefix = config.get<string>('apiPrefix') ?? '/api/v1';
+  const port = config.get<number>('port') ?? 3000;
+  const origins = config.get<string[]>('corsOrigins') ?? [];
+
+  app.use(cookieParser());
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  );
+  app.setGlobalPrefix(prefix.replace(/^\//, ''));
+  app.enableCors({
+    origin: origins.length > 0 ? origins : true,
+    credentials: true,
+  });
+
+  const swaggerConfig = new DocumentBuilder()
+    .setTitle('Cheza Back API')
+    .setDescription('Multi-company internal system and employee management API')
+    .setVersion('1.0')
+    .addBearerAuth()
+    .build();
+  const document = SwaggerModule.createDocument(app, swaggerConfig);
+  SwaggerModule.setup('api/docs', app, document);
+
+  await app.listen(port);
+  logger.log(`API listening on port ${port}${prefix}`);
+}
+
+void bootstrap();

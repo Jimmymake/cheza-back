@@ -1,0 +1,351 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  INACTIVE
+  PASSWORD_RESET_REQUIRED
+}
+
+enum RoleScope {
+  GLOBAL
+  ORGANIZATION
+}
+
+enum PermissionEffect {
+  GRANT
+  DENY
+}
+
+enum SessionStatus {
+  ACTIVE
+  REVOKED
+  EXPIRED
+}
+
+enum EmploymentStatus {
+  ACTIVE
+  PROBATION
+  ON_LEAVE
+  TERMINATED
+}
+
+model Organization {
+  id                String                @id @default(uuid()) @db.Uuid
+  name              String
+  slug              String                @unique
+  status            OrganizationStatus    @default(ACTIVE)
+  settings          Json?
+  members           OrganizationUser[]
+  userRoles         UserRole[]
+  userPermissions   UserPermission[]
+  sessions          Session[]
+  refreshTokens     RefreshToken[]
+  departments       Department[]
+  employees         Employee[]
+  auditLogs         AuditLog[]
+  outboxEvents      OutboxEvent[]
+  analyticsSnapshots AnalyticsSnapshot[]
+  createdAt         DateTime              @default(now()) @map("created_at")
+  updatedAt         DateTime              @updatedAt @map("updated_at")
+
+  @@map("organizations")
+}
+
+model OrganizationUser {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @db.Uuid
+  userId         String          @db.Uuid
+  status         MembershipStatus @default(ACTIVE)
+  isDefault      Boolean         @default(false) @map("is_default")
+  invitedBy      String?         @db.Uuid
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  @@unique([organizationId, userId])
+  @@index([userId])
+  @@map("organization_users")
+}
+
+model User {
+  id                     String             @id @default(uuid()) @db.Uuid
+  email                  String             @unique
+  phone                  String?
+  passwordHash           String             @map("password_hash")
+  firstName              String             @map("first_name")
+  lastName               String             @map("last_name")
+  status                 UserStatus         @default(ACTIVE)
+  failedLoginAttempts    Int                @default(0) @map("failed_login_attempts")
+  lockedUntil            DateTime?          @map("locked_until")
+  mustChangePassword     Boolean            @default(false) @map("must_change_password")
+  lastLoginAt            DateTime?          @map("last_login_at")
+  memberships            OrganizationUser[]
+  roles                  UserRole[]
+  permissionOverrides    UserPermission[]
+  sessions               Session[]
+  refreshTokens          RefreshToken[]
+  employees              Employee[]
+  headedDepartments      Department[]
+  createdEmployees       Employee[]         @relation("EmployeeCreatedBy")
+  updatedEmployees       Employee[]         @relation("EmployeeUpdatedBy")
+  auditLogs              AuditLog[]         @relation("AuditActor")
+  createdAt              DateTime           @default(now()) @map("created_at")
+  updatedAt              DateTime           @updatedAt @map("updated_at")
+  deletedAt              DateTime?          @map("deleted_at")
+
+  @@map("users")
+}
+
+model Role {
+  id          String           @id @default(uuid()) @db.Uuid
+  name        String           @unique
+  description String?
+  scope       RoleScope        @default(ORGANIZATION)
+  isSystem    Boolean          @default(true) @map("is_system")
+  permissions RolePermission[]
+  users       UserRole[]
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  key         String           @unique
+  category    String
+  description String?
+  roles       RolePermission[]
+  users       UserPermission[]
+  createdAt   DateTime         @default(now()) @map("created_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @db.Uuid
+  permissionId String     @db.Uuid
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid
+  userId         String        @db.Uuid
+  roleId         String        @db.Uuid
+  assignedBy     String?       @db.Uuid
+  organization   Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role           Role          @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  @@unique([organizationId, userId, roleId])
+  @@index([organizationId, userId])
+  @@map("user_roles")
+}
+
+model UserPermission {
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String?          @db.Uuid
+  userId         String           @db.Uuid
+  permissionId   String           @db.Uuid
+  effect         PermissionEffect
+  grantedBy      String           @db.Uuid
+  reason         String?
+  organization   Organization?    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission     Permission       @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  createdAt      DateTime         @default(now()) @map("created_at")
+
+  @@unique([organizationId, userId, permissionId])
+  @@index([organizationId, userId])
+  @@map("user_permissions")
+}
+
+model Session {
+  id             String        @id @default(uuid()) @db.Uuid
+  userId         String        @db.Uuid
+  organizationId String        @db.Uuid
+  status         SessionStatus @default(ACTIVE)
+  ipAddress      String?       @map("ip_address")
+  userAgent      String?       @map("user_agent")
+  permissionVer  Int           @default(1) @map("permission_ver")
+  refreshTokens  RefreshToken[]
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime      @default(now()) @map("created_at")
+  lastUsedAt     DateTime      @default(now()) @map("last_used_at")
+  revokedAt      DateTime?     @map("revoked_at")
+
+  @@index([userId, organizationId])
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  sessionId      String    @db.Uuid
+  userId         String    @db.Uuid
+  organizationId String    @db.Uuid
+  familyId       String    @db.Uuid @map("family_id")
+  tokenHash      String    @unique @map("token_hash")
+  expiresAt      DateTime  @map("expires_at")
+  revokedAt      DateTime? @map("revoked_at")
+  replacedBy     String?   @db.Uuid @map("replaced_by")
+  session        Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  @@index([familyId])
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model Department {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid
+  name           String
+  parentId       String?      @db.Uuid @map("parent_id")
+  headId         String?      @db.Uuid @map("head_id")
+  isActive       Boolean      @default(true) @map("is_active")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent         Department?  @relation("DepartmentTree", fields: [parentId], references: [id])
+  children       Department[] @relation("DepartmentTree")
+  head           User?        @relation(fields: [headId], references: [id])
+  employees      Employee[]
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+  @@map("departments")
+}
+
+model Employee {
+  id               String          @id @default(uuid()) @db.Uuid
+  organizationId   String          @db.Uuid
+  userId           String?         @db.Uuid @map("user_id")
+  employeeNumber   String          @map("employee_number")
+  firstName        String          @map("first_name")
+  lastName         String          @map("last_name")
+  email            String?
+  phone            String?
+  departmentId     String?         @db.Uuid @map("department_id")
+  jobTitle         String?         @map("job_title")
+  employmentStatus EmploymentStatus @default(ACTIVE) @map("employment_status")
+  hireDate         DateTime?       @db.Date @map("hire_date")
+  terminationDate  DateTime?       @db.Date @map("termination_date")
+  managerId        String?         @db.Uuid @map("manager_id")
+  createdById      String          @db.Uuid @map("created_by")
+  updatedById      String          @db.Uuid @map("updated_by")
+  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user             User?           @relation(fields: [userId], references: [id])
+  department       Department?     @relation(fields: [departmentId], references: [id])
+  manager          Employee?       @relation("EmployeeManager", fields: [managerId], references: [id])
+  reports          Employee[]      @relation("EmployeeManager")
+  createdBy        User            @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
+  updatedBy        User            @relation("EmployeeUpdatedBy", fields: [updatedById], references: [id])
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
+  deletedAt        DateTime?       @map("deleted_at")
+
+  @@unique([organizationId, employeeNumber])
+  @@unique([organizationId, userId])
+  @@index([organizationId, departmentId])
+  @@index([organizationId, employmentStatus])
+  @@map("employees")
+}
+
+model AuditLog {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid @map("organization_id")
+  occurredAt     DateTime      @default(now()) @map("occurred_at")
+  actorId        String?       @db.Uuid @map("actor_id")
+  actorEmail     String?       @map("actor_email")
+  actorRole      String?       @map("actor_role")
+  action         String
+  category       String
+  targetType     String?       @map("target_type")
+  targetId       String?       @map("target_id")
+  ipAddress      String?       @map("ip_address")
+  userAgent      String?       @map("user_agent")
+  correlationId  String        @default(uuid()) @db.Uuid @map("correlation_id")
+  metadata       Json?
+  previousHash   String        @map("previous_hash")
+  hash           String
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  actor          User?         @relation("AuditActor", fields: [actorId], references: [id])
+
+  @@index([organizationId, actorId, occurredAt])
+  @@index([organizationId, action, occurredAt])
+  @@map("audit_logs")
+}
+
+model OutboxEvent {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String?       @db.Uuid @map("organization_id")
+  topic          String
+  eventKey       String        @map("event_key")
+  eventType      String        @map("event_type")
+  version        Int           @default(1)
+  payload        Json
+  occurredAt     DateTime      @default(now()) @map("occurred_at")
+  publishedAt    DateTime?     @map("published_at")
+  attempts       Int           @default(0)
+  lastError      String?       @map("last_error")
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
+}
+
+model AnalyticsSnapshot {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @db.Uuid @map("organization_id")
+  metricKey      String       @map("metric_key")
+  dimension      String       @default("")
+  value          Int          @default(0)
+  bucketAt       DateTime     @map("bucket_at")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@unique([organizationId, metricKey, dimension, bucketAt])
+  @@index([organizationId, metricKey, bucketAt])
+  @@map("analytics_snapshots")
+}
+
+model ProcessedEvent {
+  id           String   @db.Uuid
+  consumerName String   @map("consumer_name")
+  processedAt  DateTime @default(now()) @map("processed_at")
+
+  @@id([id, consumerName])
+  @@map("processed_events")
+}
