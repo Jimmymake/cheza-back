@@ -60,12 +60,15 @@ services:
       REDIS_URL: redis://redis:6379
       KAFKA_BROKERS: kafka:9092
     command: npm run prisma:deploy
+    volumes:
+      - /app/node_modules
     depends_on:
       postgres:
         condition: service_healthy
 
   api:
     build: .
+    user: root
     env_file: .env
     environment:
       DATABASE_URL: postgresql://cheza:cheza@postgres:5432/cheza
@@ -90,6 +93,7 @@ services:
 
   worker:
     build: .
+    user: root
     env_file: .env
     environment:
       DATABASE_URL: postgresql://cheza:cheza@postgres:5432/cheza
