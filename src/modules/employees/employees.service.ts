@@ -1,13 +1,32 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { EmploymentStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '@/modules/audit/audit.service';
+import {
+  InvitationOutcome,
+  InvitationsService,
+} from '@/modules/invitations/invitations.service';
 import { OutboxService } from '@/modules/outbox/outbox.service';
+import { RbacService } from '@/modules/rbac/rbac.service';
+import { defaultRoleFor } from './default-departments';
+import { ensureDefaultRole } from './default-role';
 import { AuthUser } from '@/types/auth-user.interface';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
-import { CreateDepartmentDto } from './dto/create-department.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
+
+function isSuperAdmin(user: AuthUser): boolean {
+  return user.roles.includes('SUPER_ADMIN');
+}
+
+export function formatEmployeeNumber(sequence: number): string {
+  return `EMP-${String(sequence).padStart(4, '0')}`;
+}
 
 @Injectable()
 export class EmployeesService {
@@ -15,6 +34,8 @@ export class EmployeesService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly invitations: InvitationsService,
+    private readonly rbac: RbacService,
   ) {}
 
   async findAll(organizationId: string, query: EmployeeQueryDto) {
@@ -32,7 +53,8 @@ export class EmployeesService {
         where,
         include: {
           department: { select: { id: true, name: true } },
-          user: { select: { id: true, email: true } },
+          designation: { select: { id: true, name: true } },
+          user: { select: { id: true, email: true, status: true } },
         },
         orderBy: { createdAt: 'desc' },
         skip: (page - 1) * limit,
@@ -52,7 +74,8 @@ export class EmployeesService {
       where: { id, organizationId, deletedAt: null },
       include: {
         department: { select: { id: true, name: true } },
-        user: { select: { id: true, email: true } },
+        designation: { select: { id: true, name: true } },
+        user: { select: { id: true, email: true, status: true } },
         manager: { select: { id: true, firstName: true, lastName: true } },
       },
     });
@@ -63,7 +86,10 @@ export class EmployeesService {
 
   async create(dto: CreateEmployeeDto, user: AuthUser) {
     const organizationId = user.organizationId;
-    const status = dto.employmentStatus ?? EmploymentStatus.ACTIVE;
+    // New employees start active. Only Super Admin may choose otherwise.
+    const status = isSuperAdmin(user)
+      ? (dto.employmentStatus ?? EmploymentStatus.ACTIVE)
+      : EmploymentStatus.ACTIVE;
 
     if (dto.departmentId) {
       await this.assertDepartment(organizationId, dto.departmentId);
@@ -80,69 +106,150 @@ export class EmployeesService {
     if (dto.managerId) {
       await this.assertManager(organizationId, dto.managerId);
     }
+    const title = await this.resolveTitle(organizationId, dto);
+    const departmentId = title.departmentId ?? dto.departmentId;
+    const department = departmentId
+      ? await this.prisma.department.findFirst({
+          where: { id: departmentId, organizationId },
+          select: { name: true },
+        })
+      : null;
+    const roleName = defaultRoleFor(
+      department?.name,
+      title.designationId ? title.jobTitle : null,
+    );
 
-    const employee = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.employee.create({
-        data: {
-          organizationId,
-          userId: dto.userId,
-          employeeNumber: dto.employeeNumber,
-          firstName: dto.firstName,
-          lastName: dto.lastName,
-          email: dto.email,
-          phone: dto.phone,
-          departmentId: dto.departmentId,
-          jobTitle: dto.jobTitle,
-          employmentStatus: status,
-          hireDate: dto.hireDate ? new Date(dto.hireDate) : null,
-          managerId: dto.managerId,
-          createdById: user.userId,
-          updatedById: user.userId,
-        },
+    const createWith = (employeeNumber: string) =>
+      this.prisma.$transaction(async (tx) => {
+        const created = await tx.employee.create({
+          data: {
+            organizationId,
+            userId: dto.userId,
+            employeeNumber,
+            firstName: dto.firstName,
+            lastName: dto.lastName,
+            email: dto.email,
+            phone: dto.phone,
+            departmentId,
+            designationId: title.designationId ?? null,
+            jobTitle: title.jobTitle,
+            employmentStatus: status,
+            hireDate: dto.hireDate ? new Date(dto.hireDate) : null,
+            managerId: dto.managerId,
+            createdById: user.userId,
+            updatedById: user.userId,
+          },
+        });
+
+        await this.audit.log(
+          {
+            organizationId,
+            actorId: user.userId,
+            action: 'employee.created',
+            category: 'employee',
+            targetType: 'employee',
+            targetId: created.id,
+            correlationId: user.requestId,
+            metadata: {
+              employeeNumber: created.employeeNumber,
+              departmentId: created.departmentId,
+            },
+          },
+          tx,
+        );
+
+        await this.outbox.enqueue(
+          {
+            organizationId,
+            topic: 'employee.events',
+            eventType: 'employee.created',
+            eventKey: `${organizationId}:${created.id}`,
+            actorId: user.userId,
+            correlationId: user.requestId,
+            payload: {
+              employeeId: created.id,
+              departmentId: created.departmentId,
+              employmentStatus: created.employmentStatus,
+            },
+          },
+          tx,
+        );
+
+        // An employee with an email gets a login and an invitation to set
+        // its password. An explicitly linked user already has one.
+        const invitation =
+          created.email && !dto.userId
+            ? await this.invitations.prepareForEmployee(tx, {
+                organizationId,
+                employeeId: created.id,
+                email: created.email,
+                firstName: created.firstName,
+                lastName: created.lastName,
+                roleName,
+                invitedBy: user,
+              })
+            : undefined;
+
+        return { created, invitation };
       });
 
-      await this.audit.log(
-        {
-          organizationId,
-          actorId: user.userId,
-          action: 'employee.created',
-          category: 'employee',
-          targetType: 'employee',
-          targetId: created.id,
-          correlationId: user.requestId,
-          metadata: {
-            employeeNumber: created.employeeNumber,
-            departmentId: created.departmentId,
-          },
-        },
-        tx,
-      );
+    // The email goes out only after the employee is safely saved.
+    const finish = async ({
+      created,
+      invitation,
+    }: Awaited<ReturnType<typeof createWith>>) => {
+      const outcome: InvitationOutcome =
+        invitation === undefined
+          ? 'none'
+          : await this.invitations.deliver(invitation);
+      return { ...created, invitation: outcome };
+    };
 
-      await this.outbox.enqueue(
-        {
-          organizationId,
-          topic: 'employee.events',
-          eventType: 'employee.created',
-          eventKey: `${organizationId}:${created.id}`,
-          actorId: user.userId,
-          correlationId: user.requestId,
-          payload: {
-            employeeId: created.id,
-            departmentId: created.departmentId,
-            employmentStatus: created.employmentStatus,
-          },
-        },
-        tx,
-      );
+    if (dto.employeeNumber) return finish(await createWith(dto.employeeNumber));
 
-      return created;
-    });
+    // Two people adding employees at once can be given the same number; the
+    // unique index rejects the second, which then simply takes the next one.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await finish(
+          await createWith(await this.nextEmployeeNumber(organizationId)),
+        );
+      } catch (error) {
+        const taken =
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2002' &&
+          String(error.meta?.target).includes('employee_number');
+        if (!taken || attempt >= 5) throw error;
+      }
+    }
+  }
 
-    return employee;
+  /**
+   * The next system number for an organization: EMP-0001, EMP-0002, ...
+   * Deleted employees are counted too, so a number is never handed out twice.
+   */
+  private async nextEmployeeNumber(organizationId: string): Promise<string> {
+    const [row] = await this.prisma.$queryRaw<Array<{ last: number }>>`
+      SELECT COALESCE(MAX(CAST(SUBSTRING("employee_number" FROM 5) AS INTEGER)), 0)::int AS last
+      FROM "employees"
+      WHERE "organizationId" = ${organizationId}::uuid
+        AND "employee_number" ~ '^EMP-[0-9]{1,9}$'
+    `;
+    return formatEmployeeNumber((row?.last ?? 0) + 1);
   }
 
   async update(id: string, dto: UpdateEmployeeDto, user: AuthUser) {
-    await this.findOne(user.organizationId, id);
+    const existing = await this.findOne(user.organizationId, id);
+    // Making someone inactive or terminated is a Super Admin decision.
+    const statusChanged =
+      dto.employmentStatus !== undefined &&
+      dto.employmentStatus !== existing.employmentStatus;
+    if (statusChanged && !isSuperAdmin(user)) {
+      throw new ForbiddenException({
+        code: 'PERMISSION_DENIED',
+        message: 'Only Super Admin can change employment status',
+      });
+    }
     if (dto.departmentId) {
       await this.assertDepartment(user.organizationId, dto.departmentId);
     }
@@ -152,6 +259,11 @@ export class EmployeesService {
         throw new BadRequestException('An employee cannot manage themselves');
       }
     }
+    const title = await this.resolveTitle(
+      user.organizationId,
+      dto,
+      existing.designationId,
+    );
 
     const employee = await this.prisma.$transaction(async (tx) => {
       const updated = await tx.employee.update({
@@ -168,9 +280,16 @@ export class EmployeesService {
           ...(dto.departmentId !== undefined
             ? { departmentId: dto.departmentId }
             : {}),
-          ...(dto.jobTitle !== undefined ? { jobTitle: dto.jobTitle } : {}),
-          ...(dto.employmentStatus !== undefined
-            ? { employmentStatus: dto.employmentStatus }
+          ...title,
+          ...(statusChanged
+            ? {
+                employmentStatus: dto.employmentStatus,
+                // The termination date follows the status.
+                terminationDate:
+                  dto.employmentStatus === EmploymentStatus.TERMINATED
+                    ? new Date()
+                    : null,
+              }
             : {}),
           ...(dto.hireDate !== undefined
             ? { hireDate: new Date(dto.hireDate) }
@@ -207,10 +326,34 @@ export class EmployeesService {
         tx,
       );
 
-      return updated;
+      // A new department or designation can bring a role with it.
+      const placed = await tx.employee.findUniqueOrThrow({
+        where: { id },
+        select: {
+          department: { select: { name: true } },
+          designation: { select: { name: true } },
+        },
+      });
+      const roleAdded = await ensureDefaultRole(tx, {
+        organizationId: user.organizationId,
+        userId: updated.userId,
+        departmentName: placed.department?.name,
+        designationName: placed.designation?.name,
+        assignedBy: user.userId,
+      });
+
+      return { updated, roleAdded };
     });
 
-    return employee;
+    if (employee.roleAdded && employee.updated.userId) {
+      await this.rbac.invalidate(employee.updated.userId, user.organizationId);
+    }
+    return employee.updated;
+  }
+
+  /** Sends the invitation again to an employee who has not set a password. */
+  async resendInvitation(id: string, user: AuthUser) {
+    return { invitation: await this.invitations.resend(id, user) };
   }
 
   async remove(id: string, user: AuthUser) {
@@ -250,65 +393,67 @@ export class EmployeesService {
     return { message: 'Employee deleted' };
   }
 
+  /** The organization's departments, with how many employees are in each. */
   async listDepartments(organizationId: string) {
-    return this.prisma.department.findMany({
+    const departments = await this.prisma.department.findMany({
       where: { organizationId, isActive: true },
+      include: {
+        _count: { select: { employees: { where: { deletedAt: null } } } },
+      },
       orderBy: { name: 'asc' },
     });
+    return departments.map(({ _count, ...department }) => ({
+      ...department,
+      employeeCount: _count.employees,
+    }));
   }
 
-  async createDepartment(dto: CreateDepartmentDto, user: AuthUser) {
-    if (dto.parentId) {
-      const parent = await this.prisma.department.findFirst({
-        where: {
-          id: dto.parentId,
-          organizationId: user.organizationId,
-          isActive: true,
-        },
-        select: { id: true },
+  /**
+   * Works out the designation, job title and department to store, keeping
+   * them in step: a designation sets the title to its name and, when it names
+   * a department, the department too. Removing the designation clears the
+   * title, and a free-text title on its own unlinks any designation.
+   *
+   * `currentDesignationId` is the designation the employee already holds (on
+   * update), so a department sent on its own cannot contradict it.
+   */
+  private async resolveTitle(
+    organizationId: string,
+    dto: { designationId?: string | null; jobTitle?: string },
+    currentDesignationId?: string | null,
+  ): Promise<{
+    designationId?: string | null;
+    jobTitle?: string | null;
+    departmentId?: string;
+  }> {
+    if (dto.designationId) {
+      const designation = await this.prisma.designation.findFirst({
+        where: { id: dto.designationId, organizationId },
+        select: { id: true, name: true, departmentId: true },
       });
-      if (!parent) throw new NotFoundException('Parent department not found');
+      if (!designation) throw new NotFoundException('Designation not found');
+      return {
+        designationId: designation.id,
+        jobTitle: designation.name,
+        ...(designation.departmentId
+          ? { departmentId: designation.departmentId }
+          : {}),
+      };
     }
-    if (dto.headId) {
-      const head = await this.prisma.organizationUser.findFirst({
-        where: {
-          userId: dto.headId,
-          organizationId: user.organizationId,
-          status: 'ACTIVE',
-        },
-        select: { id: true },
-      });
-      if (!head) {
-        throw new NotFoundException('Department head is not an active member');
-      }
+    if (dto.jobTitle !== undefined) {
+      return { designationId: null, jobTitle: dto.jobTitle.trim() || null };
     }
-
-    const department = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.department.create({
-        data: {
-          organizationId: user.organizationId,
-          name: dto.name,
-          parentId: dto.parentId,
-          headId: dto.headId,
-        },
+    if (dto.designationId === null) {
+      return { designationId: null, jobTitle: null };
+    }
+    if (currentDesignationId) {
+      const current = await this.prisma.designation.findFirst({
+        where: { id: currentDesignationId, organizationId },
+        select: { departmentId: true },
       });
-      await this.audit.log(
-        {
-          organizationId: user.organizationId,
-          actorId: user.userId,
-          action: 'department.created',
-          category: 'department',
-          targetType: 'department',
-          targetId: created.id,
-          correlationId: user.requestId,
-          metadata: { name: created.name },
-        },
-        tx,
-      );
-      return created;
-    });
-
-    return department;
+      if (current?.departmentId) return { departmentId: current.departmentId };
+    }
+    return {};
   }
 
   private async assertDepartment(organizationId: string, id: string) {

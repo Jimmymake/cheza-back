@@ -1,6 +1,9 @@
+# Long-running services use `restart: unless-stopped`, so they come back after a
+# reboot or a crash. `docker compose stop`/`down` still keeps them off.
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_DB: cheza
       POSTGRES_USER: cheza
@@ -17,6 +20,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     ports:
       - "${REDIS_HOST_PORT:-6379}:6379"
     volumes:
@@ -29,6 +33,7 @@ services:
 
   kafka:
     image: apache/kafka:3.9.1
+    restart: unless-stopped
     environment:
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
       KAFKA_NODE_ID: 0
@@ -54,6 +59,7 @@ services:
 
   migrate:
     build: .
+    user: root
     env_file: .env
     environment:
       DATABASE_URL: postgresql://cheza:cheza@postgres:5432/cheza
@@ -68,6 +74,7 @@ services:
 
   api:
     build: .
+    restart: unless-stopped
     user: root
     env_file: .env
     environment:
@@ -93,6 +100,7 @@ services:
 
   worker:
     build: .
+    restart: unless-stopped
     user: root
     env_file: .env
     environment:
@@ -116,6 +124,7 @@ services:
 
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
+    restart: unless-stopped
     profiles: ["tools"]
     environment:
       KAFKA_CLUSTERS_0_NAME: local

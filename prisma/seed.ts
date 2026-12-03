@@ -5,8 +5,16 @@ import {
   UserStatus,
 } from '@prisma/client';
 import * as argon2 from 'argon2';
+import {
+  DEFAULT_DEPARTMENTS,
+  DEFAULT_DESIGNATIONS,
+  defaultRoleFor,
+} from '../src/modules/employees/default-departments';
 
 const prisma = new PrismaClient();
+
+// Permissions that no longer exist; the seed removes them from the database.
+const retiredPermissions = ['department:manage'];
 
 const permissionCatalog: Array<[string, string]> = [
   ['employee:read', 'View employees'],
@@ -16,7 +24,8 @@ const permissionCatalog: Array<[string, string]> = [
   ['employee:delete', 'Delete employees'],
   ['employee:export', 'Export employees'],
   ['department:read', 'View departments'],
-  ['department:manage', 'Manage departments'],
+  ['designation:read', 'View designations'],
+  ['designation:manage', 'Manage designations'],
   ['employee_document:read', 'View employee documents'],
   ['employee_document:upload', 'Upload employee documents'],
   ['employee_document:delete', 'Delete employee documents'],
@@ -41,11 +50,14 @@ const permissionCatalog: Array<[string, string]> = [
   ['lead:update', 'Update leads'],
   ['lead:delete', 'Delete leads'],
   ['lead:assign', 'Assign leads'],
+  ['lead:read:all', 'View every telemarketer\'s leads'],
   ['call:read', 'View calls'],
   ['call:create', 'Record calls'],
+  ['call:read:all', 'View every telemarketer\'s calls'],
   ['campaign:read', 'View campaigns'],
   ['campaign:manage', 'Manage campaigns'],
   ['telemarketing:report:read', 'View telemarketing reports'],
+  ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],
   ['ticket:create', 'Create tickets'],
   ['ticket:update', 'Update tickets'],
@@ -76,7 +88,12 @@ const permissionCatalog: Array<[string, string]> = [
 const roles: Array<[string, RoleScope, string]> = [
   ['SUPER_ADMIN', RoleScope.GLOBAL, 'Full system control across organizations'],
   ['FINANCE', RoleScope.ORGANIZATION, 'Finance and payroll within an organization'],
-  ['TELEMARKETER', RoleScope.ORGANIZATION, 'Leads and calls within an organization'],
+  ['TELEMARKETER', RoleScope.ORGANIZATION, 'Own leads and calls within an organization'],
+  [
+    'TELEMARKETER_LEAD',
+    RoleScope.ORGANIZATION,
+    'Head of telemarketers: oversees the whole team within an organization',
+  ],
   ['SUPPORT', RoleScope.ORGANIZATION, 'Tickets and support within an organization'],
   ['TECH', RoleScope.ORGANIZATION, 'Devices, assets, and security within an organization'],
 ];
@@ -84,14 +101,19 @@ const roles: Array<[string, RoleScope, string]> = [
 const sharedOrgPermissions = [
   'employee:read',
   'department:read',
+  'designation:read',
   'audit:read',
   'analytics:read',
 ];
 
 const rolePermissions: Record<string, string[]> = {
   SUPER_ADMIN: permissionCatalog.map(([key]) => key),
+  // Finance sees only finance data by default. Anything else (employees,
+  // departments, analytics) must be granted to the user by a Super Admin.
+  // `audit:read` is kept because for this role it only returns finance,
+  // salary and payroll entries.
   FINANCE: [
-    ...sharedOrgPermissions,
+    'audit:read',
     'salary:read',
     'salary:manage',
     'payroll:read',
@@ -99,18 +121,36 @@ const rolePermissions: Record<string, string[]> = {
     'finance:report:read',
     'finance:report:export',
   ],
+  // A telemarketer works their own leads and calls.
   TELEMARKETER: [
     ...sharedOrgPermissions,
     'lead:read',
     'lead:create',
     'lead:update',
+    'call:read',
+    'call:create',
+    'campaign:read',
+    'player:read',
+  ],
+  // The Lead Telemarketer is the telemarketers' admin: everything a
+  // telemarketer can do, plus seeing the whole team's work, handing out and
+  // removing leads, running campaigns, and reading the team reports.
+  // Super Admin has all of this too, so can oversee the same things.
+  TELEMARKETER_LEAD: [
+    ...sharedOrgPermissions,
+    'lead:read',
+    'lead:read:all',
+    'lead:create',
+    'lead:update',
     'lead:delete',
     'lead:assign',
     'call:read',
+    'call:read:all',
     'call:create',
     'campaign:read',
     'campaign:manage',
     'telemarketing:report:read',
+    'player:read',
   ],
   SUPPORT: [
     ...sharedOrgPermissions,
@@ -149,6 +189,10 @@ async function main() {
     });
     permissionMap.set(key, record.id);
   }
+
+  await prisma.permission.deleteMany({
+    where: { key: { in: retiredPermissions } },
+  });
 
   const roleMap = new Map<string, string>();
 
@@ -190,6 +234,16 @@ async function main() {
 
   let user = await prisma.user.findUnique({ where: { email } });
 
+  if (user && !(await argon2.verify(user.passwordHash, password))) {
+    user = await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash: await argon2.hash(password),
+        status: UserStatus.ACTIVE,
+      },
+    });
+  }
+
   if (!user) {
     user = await prisma.user.create({
       data: {
@@ -217,6 +271,80 @@ async function main() {
       isDefault: true,
     },
   });
+
+  // Every organization gets the fixed departments. A department that already
+  // exists under a different spelling ("FINANCE") is renamed, not duplicated.
+  for (const org of await prisma.organization.findMany({ select: { id: true } })) {
+    for (const name of DEFAULT_DEPARTMENTS) {
+      const existing = await prisma.department.findFirst({
+        where: {
+          organizationId: org.id,
+          name: { equals: name, mode: 'insensitive' },
+        },
+      });
+      if (existing) {
+        await prisma.department.update({
+          where: { id: existing.id },
+          data: { name, isActive: true },
+        });
+      } else {
+        await prisma.department.create({
+          data: { organizationId: org.id, name },
+        });
+      }
+    }
+
+    // Default designations, each tied to its department. An existing one keeps
+    // whatever was edited by hand; only a missing department link is filled in.
+    for (const item of DEFAULT_DESIGNATIONS) {
+      const department = await prisma.department.findFirstOrThrow({
+        where: { organizationId: org.id, name: item.department },
+      });
+      const existing = await prisma.designation.findFirst({
+        where: {
+          organizationId: org.id,
+          name: { equals: item.name, mode: 'insensitive' },
+        },
+      });
+      if (!existing) {
+        await prisma.designation.create({
+          data: {
+            organizationId: org.id,
+            name: item.name,
+            description: item.description,
+            departmentId: department.id,
+          },
+        });
+      } else if (!existing.departmentId) {
+        await prisma.designation.update({
+          where: { id: existing.id },
+          data: { departmentId: department.id },
+        });
+        // Holders follow their designation into its department.
+        await prisma.employee.updateMany({
+          where: { organizationId: org.id, designationId: existing.id },
+          data: { departmentId: department.id },
+        });
+        const roleName = defaultRoleFor(department.name, existing.name);
+        const roleId = roleName ? roleMap.get(roleName) : undefined;
+        const holders = await prisma.employee.findMany({
+          where: {
+            organizationId: org.id,
+            designationId: existing.id,
+            userId: { not: null },
+          },
+          select: { userId: true },
+        });
+        for (const holder of holders) {
+          if (!roleId || !holder.userId) continue;
+          const where = { organizationId: org.id, userId: holder.userId, roleId };
+          if (!(await prisma.userRole.findFirst({ where }))) {
+            await prisma.userRole.create({ data: where });
+          }
+        }
+      }
+    }
+  }
 
   const superAdminRoleId = roleMap.get('SUPER_ADMIN')!;
   const existingGlobalAdmin = await prisma.userRole.findFirst({

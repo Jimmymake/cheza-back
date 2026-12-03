@@ -153,6 +153,8 @@ LOG_LEVEL=debug
 SENTRY_DSN=
 ```
 
+`npm run seed` loads this `.env` file before creating the first Super Admin. It also re-syncs the password of an existing account with `SUPER_ADMIN_EMAIL` when `SUPER_ADMIN_PASSWORD` changes. Restarting the API alone does not change an existing database user; run the seed after changing these values.
+
 Production rules:
 
 - Never commit `.env`.

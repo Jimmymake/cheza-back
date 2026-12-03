@@ -36,6 +36,15 @@ export class EmployeesController {
     return this.employeesService.create(dto, user);
   }
 
+  @Post(':id/invitation')
+  @RequirePermissions('employee:update')
+  resendInvitation(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.employeesService.resendInvitation(id, user);
+  }
+
   @Get(':id')
   @RequirePermissions('employee:read')
   findOne(

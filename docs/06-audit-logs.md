@@ -48,6 +48,7 @@ role
 permission
 employee
 department
+designation
 leave
 attendance
 salary
@@ -117,6 +118,12 @@ employee_document.deleted
 department.created
 department.updated
 department.deleted
+user.invited
+user.invitation_resent
+user.invitation_accepted
+designation.created
+designation.updated
+designation.deleted
 leave.created
 leave.approved
 leave.rejected
@@ -129,10 +136,15 @@ attendance.updated
 salary.viewed
 salary.created
 salary.updated
-payroll.generated
-payroll.approved
+payroll.created
+payroll.recalculated
+payroll.finalized
+payroll.paid
+payroll.cancelled
 finance.report.exported
 ```
+
+Finance audit entries never contain money amounts. They record who, which employee or run, and which fields changed.
 
 ### Support, telemarketing, tech
 

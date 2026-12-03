@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
@@ -21,6 +22,8 @@ enum MembershipStatus {
 
 enum UserStatus {
   ACTIVE
+  /// Account created by an invitation; cannot log in until a password is set.
+  INVITED
   SUSPENDED
   INACTIVE
   PASSWORD_RESET_REQUIRED
@@ -44,44 +47,57 @@ enum SessionStatus {
 
 enum EmploymentStatus {
   ACTIVE
+  INACTIVE
   PROBATION
   ON_LEAVE
   TERMINATED
 }
 
+enum PayrollRunStatus {
+  DRAFT
+  FINALIZED
+  PAID
+  CANCELLED
+}
+
 model Organization {
-  id                String                @id @default(uuid()) @db.Uuid
-  name              String
-  slug              String                @unique
-  status            OrganizationStatus    @default(ACTIVE)
-  settings          Json?
-  members           OrganizationUser[]
-  userRoles         UserRole[]
-  userPermissions   UserPermission[]
-  sessions          Session[]
-  refreshTokens     RefreshToken[]
-  departments       Department[]
-  employees         Employee[]
-  auditLogs         AuditLog[]
-  outboxEvents      OutboxEvent[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  name               String
+  slug               String              @unique
+  status             OrganizationStatus  @default(ACTIVE)
+  settings           Json?
+  members            OrganizationUser[]
+  userRoles          UserRole[]
+  userPermissions    UserPermission[]
+  sessions           Session[]
+  refreshTokens      RefreshToken[]
+  departments        Department[]
+  designations       Designation[]
+  invitations        UserInvitation[]
+  employees          Employee[]
+  auditLogs          AuditLog[]
+  outboxEvents       OutboxEvent[]
   analyticsSnapshots AnalyticsSnapshot[]
-  createdAt         DateTime              @default(now()) @map("created_at")
-  updatedAt         DateTime              @updatedAt @map("updated_at")
+  salaryRecords      SalaryRecord[]
+  payrollRuns        PayrollRun[]
+  payrollItems       PayrollItem[]
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
 
   @@map("organizations")
 }
 
 model OrganizationUser {
-  id             String          @id @default(uuid()) @db.Uuid
-  organizationId String          @db.Uuid
-  userId         String          @db.Uuid
+  id             String           @id @default(uuid()) @db.Uuid
+  organizationId String           @db.Uuid
+  userId         String           @db.Uuid
   status         MembershipStatus @default(ACTIVE)
-  isDefault      Boolean         @default(false) @map("is_default")
-  invitedBy      String?         @db.Uuid
-  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt      DateTime        @default(now()) @map("created_at")
-  updatedAt      DateTime        @updatedAt @map("updated_at")
+  isDefault      Boolean          @default(false) @map("is_default")
+  invitedBy      String?          @db.Uuid
+  organization   Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime         @default(now()) @map("created_at")
+  updatedAt      DateTime         @updatedAt @map("updated_at")
 
   @@unique([organizationId, userId])
   @@index([userId])
@@ -89,30 +105,35 @@ model OrganizationUser {
 }
 
 model User {
-  id                     String             @id @default(uuid()) @db.Uuid
-  email                  String             @unique
-  phone                  String?
-  passwordHash           String             @map("password_hash")
-  firstName              String             @map("first_name")
-  lastName               String             @map("last_name")
-  status                 UserStatus         @default(ACTIVE)
-  failedLoginAttempts    Int                @default(0) @map("failed_login_attempts")
-  lockedUntil            DateTime?          @map("locked_until")
-  mustChangePassword     Boolean            @default(false) @map("must_change_password")
-  lastLoginAt            DateTime?          @map("last_login_at")
-  memberships            OrganizationUser[]
-  roles                  UserRole[]
-  permissionOverrides    UserPermission[]
-  sessions               Session[]
-  refreshTokens          RefreshToken[]
-  employees              Employee[]
-  headedDepartments      Department[]
-  createdEmployees       Employee[]         @relation("EmployeeCreatedBy")
-  updatedEmployees       Employee[]         @relation("EmployeeUpdatedBy")
-  auditLogs              AuditLog[]         @relation("AuditActor")
-  createdAt              DateTime           @default(now()) @map("created_at")
-  updatedAt              DateTime           @updatedAt @map("updated_at")
-  deletedAt              DateTime?          @map("deleted_at")
+  id                   String             @id @default(uuid()) @db.Uuid
+  email                String             @unique
+  phone                String?
+  passwordHash         String             @map("password_hash")
+  firstName            String             @map("first_name")
+  lastName             String             @map("last_name")
+  status               UserStatus         @default(ACTIVE)
+  failedLoginAttempts  Int                @default(0) @map("failed_login_attempts")
+  lockedUntil          DateTime?          @map("locked_until")
+  mustChangePassword   Boolean            @default(false) @map("must_change_password")
+  lastLoginAt          DateTime?          @map("last_login_at")
+  memberships          OrganizationUser[]
+  roles                UserRole[]
+  permissionOverrides  UserPermission[]
+  sessions             Session[]
+  refreshTokens        RefreshToken[]
+  employees            Employee[]
+  invitations          UserInvitation[]
+  headedDepartments    Department[]
+  createdEmployees     Employee[]         @relation("EmployeeCreatedBy")
+  updatedEmployees     Employee[]         @relation("EmployeeUpdatedBy")
+  auditLogs            AuditLog[]         @relation("AuditActor")
+  createdSalaryRecords SalaryRecord[]     @relation("SalaryRecordCreatedBy")
+  updatedSalaryRecords SalaryRecord[]     @relation("SalaryRecordUpdatedBy")
+  createdPayrollRuns   PayrollRun[]       @relation("PayrollRunCreatedBy")
+  finalizedPayrollRuns PayrollRun[]       @relation("PayrollRunFinalizedBy")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+  deletedAt            DateTime?          @map("deleted_at")
 
   @@map("users")
 }
@@ -189,38 +210,38 @@ model UserPermission {
 }
 
 model Session {
-  id             String        @id @default(uuid()) @db.Uuid
-  userId         String        @db.Uuid
-  organizationId String        @db.Uuid
-  status         SessionStatus @default(ACTIVE)
-  ipAddress      String?       @map("ip_address")
-  userAgent      String?       @map("user_agent")
-  permissionVer  Int           @default(1) @map("permission_ver")
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @db.Uuid
+  organizationId String         @db.Uuid
+  status         SessionStatus  @default(ACTIVE)
+  ipAddress      String?        @map("ip_address")
+  userAgent      String?        @map("user_agent")
+  permissionVer  Int            @default(1) @map("permission_ver")
   refreshTokens  RefreshToken[]
-  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdAt      DateTime      @default(now()) @map("created_at")
-  lastUsedAt     DateTime      @default(now()) @map("last_used_at")
-  revokedAt      DateTime?     @map("revoked_at")
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization   Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime       @default(now()) @map("created_at")
+  lastUsedAt     DateTime       @default(now()) @map("last_used_at")
+  revokedAt      DateTime?      @map("revoked_at")
 
   @@index([userId, organizationId])
   @@map("sessions")
 }
 
 model RefreshToken {
-  id             String    @id @default(uuid()) @db.Uuid
-  sessionId      String    @db.Uuid
-  userId         String    @db.Uuid
-  organizationId String    @db.Uuid
-  familyId       String    @db.Uuid @map("family_id")
-  tokenHash      String    @unique @map("token_hash")
-  expiresAt      DateTime  @map("expires_at")
-  revokedAt      DateTime? @map("revoked_at")
-  replacedBy     String?   @db.Uuid @map("replaced_by")
-  session        Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  id             String       @id @default(uuid()) @db.Uuid
+  sessionId      String       @db.Uuid
+  userId         String       @db.Uuid
+  organizationId String       @db.Uuid
+  familyId       String       @map("family_id") @db.Uuid
+  tokenHash      String       @unique @map("token_hash")
+  expiresAt      DateTime     @map("expires_at")
+  revokedAt      DateTime?    @map("revoked_at")
+  replacedBy     String?      @map("replaced_by") @db.Uuid
+  session        Session      @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  createdAt      DateTime  @default(now()) @map("created_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
 
   @@index([familyId])
   @@index([userId])
@@ -228,65 +249,193 @@ model RefreshToken {
 }
 
 model Department {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
   name           String
-  parentId       String?      @db.Uuid @map("parent_id")
-  headId         String?      @db.Uuid @map("head_id")
-  isActive       Boolean      @default(true) @map("is_active")
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  parent         Department?  @relation("DepartmentTree", fields: [parentId], references: [id])
-  children       Department[] @relation("DepartmentTree")
-  head           User?        @relation(fields: [headId], references: [id])
+  parentId       String?       @map("parent_id") @db.Uuid
+  headId         String?       @map("head_id") @db.Uuid
+  isActive       Boolean       @default(true) @map("is_active")
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  parent         Department?   @relation("DepartmentTree", fields: [parentId], references: [id])
+  children       Department[]  @relation("DepartmentTree")
+  head           User?         @relation(fields: [headId], references: [id])
   employees      Employee[]
-  createdAt      DateTime     @default(now()) @map("created_at")
-  updatedAt      DateTime     @updatedAt @map("updated_at")
+  designations   Designation[]
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
 
   @@unique([organizationId, name])
   @@index([organizationId])
   @@map("departments")
 }
 
+/// A job title managed per organization, for example "Team Leader".
+/// While an employee is linked to one, employees.job_title mirrors its name.
+/// A one-time link that lets an invited user create their password.
+/// Only the hash of the token is stored; the token itself is in the email.
+model UserInvitation {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  userId         String       @map("user_id") @db.Uuid
+  tokenHash      String       @unique @map("token_hash")
+  expiresAt      DateTime     @map("expires_at")
+  acceptedAt     DateTime?    @map("accepted_at")
+  invitedById    String       @map("invited_by") @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("user_invitations")
+}
+
+model Designation {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  name           String
+  description    String?
+  isActive       Boolean      @default(true) @map("is_active")
+  /// When set, employees given this designation are placed in this department.
+  departmentId   String?      @map("department_id") @db.Uuid
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  department     Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  employees      Employee[]
+  createdAt      DateTime     @default(now()) @map("created_at")
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@unique([organizationId, name])
+  @@map("designations")
+}
+
 model Employee {
-  id               String          @id @default(uuid()) @db.Uuid
-  organizationId   String          @db.Uuid
-  userId           String?         @db.Uuid @map("user_id")
-  employeeNumber   String          @map("employee_number")
-  firstName        String          @map("first_name")
-  lastName         String          @map("last_name")
+  id               String           @id @default(uuid()) @db.Uuid
+  organizationId   String           @db.Uuid
+  userId           String?          @map("user_id") @db.Uuid
+  employeeNumber   String           @map("employee_number")
+  firstName        String           @map("first_name")
+  lastName         String           @map("last_name")
   email            String?
   phone            String?
-  departmentId     String?         @db.Uuid @map("department_id")
-  jobTitle         String?         @map("job_title")
+  departmentId     String?          @map("department_id") @db.Uuid
+  designationId    String?          @map("designation_id") @db.Uuid
+  jobTitle         String?          @map("job_title")
   employmentStatus EmploymentStatus @default(ACTIVE) @map("employment_status")
-  hireDate         DateTime?       @db.Date @map("hire_date")
-  terminationDate  DateTime?       @db.Date @map("termination_date")
-  managerId        String?         @db.Uuid @map("manager_id")
-  createdById      String          @db.Uuid @map("created_by")
-  updatedById      String          @db.Uuid @map("updated_by")
-  organization     Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user             User?           @relation(fields: [userId], references: [id])
-  department       Department?     @relation(fields: [departmentId], references: [id])
-  manager          Employee?       @relation("EmployeeManager", fields: [managerId], references: [id])
-  reports          Employee[]      @relation("EmployeeManager")
-  createdBy        User            @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
-  updatedBy        User            @relation("EmployeeUpdatedBy", fields: [updatedById], references: [id])
-  createdAt        DateTime        @default(now()) @map("created_at")
-  updatedAt        DateTime        @updatedAt @map("updated_at")
-  deletedAt        DateTime?       @map("deleted_at")
+  hireDate         DateTime?        @map("hire_date") @db.Date
+  terminationDate  DateTime?        @map("termination_date") @db.Date
+  managerId        String?          @map("manager_id") @db.Uuid
+  createdById      String           @map("created_by") @db.Uuid
+  updatedById      String           @map("updated_by") @db.Uuid
+  organization     Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user             User?            @relation(fields: [userId], references: [id])
+  department       Department?      @relation(fields: [departmentId], references: [id])
+  designation      Designation?     @relation(fields: [designationId], references: [id], onDelete: SetNull)
+  manager          Employee?        @relation("EmployeeManager", fields: [managerId], references: [id])
+  reports          Employee[]       @relation("EmployeeManager")
+  salaryRecords    SalaryRecord[]
+  payrollItems     PayrollItem[]
+  createdBy        User             @relation("EmployeeCreatedBy", fields: [createdById], references: [id])
+  updatedBy        User             @relation("EmployeeUpdatedBy", fields: [updatedById], references: [id])
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+  deletedAt        DateTime?        @map("deleted_at")
 
   @@unique([organizationId, employeeNumber])
   @@unique([organizationId, userId])
   @@index([organizationId, departmentId])
   @@index([organizationId, employmentStatus])
+  @@index([designationId])
   @@map("employees")
+}
+
+// Salary history: one row per pay change. The current salary is the row whose
+// effective window covers today. Rows are never deleted; a new row closes the
+// previous open row.
+model SalaryRecord {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  employeeId     String        @map("employee_id") @db.Uuid
+  currency       String        @db.Char(3)
+  baseSalary     Decimal       @map("base_salary") @db.Decimal(14, 2)
+  allowances     Decimal       @default(0) @db.Decimal(14, 2)
+  deductions     Decimal       @default(0) @db.Decimal(14, 2)
+  effectiveFrom  DateTime      @map("effective_from") @db.Date
+  effectiveTo    DateTime?     @map("effective_to") @db.Date
+  notes          String?
+  createdById    String        @map("created_by") @db.Uuid
+  updatedById    String        @map("updated_by") @db.Uuid
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  employee       Employee      @relation(fields: [employeeId], references: [id])
+  createdBy      User          @relation("SalaryRecordCreatedBy", fields: [createdById], references: [id])
+  updatedBy      User          @relation("SalaryRecordUpdatedBy", fields: [updatedById], references: [id])
+  payrollItems   PayrollItem[]
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  @@unique([organizationId, employeeId, effectiveFrom])
+  @@map("salary_records")
+}
+
+// One payroll run per organization, month and currency. A partial unique
+// index in the migration ignores CANCELLED runs so a period can be re-run.
+model PayrollRun {
+  id              String           @id @default(uuid()) @db.Uuid
+  organizationId  String           @map("organization_id") @db.Uuid
+  periodYear      Int              @map("period_year")
+  periodMonth     Int              @map("period_month")
+  currency        String           @db.Char(3)
+  status          PayrollRunStatus @default(DRAFT)
+  employeeCount   Int              @default(0) @map("employee_count")
+  totalGross      Decimal          @default(0) @map("total_gross") @db.Decimal(16, 2)
+  totalDeductions Decimal          @default(0) @map("total_deductions") @db.Decimal(16, 2)
+  totalNet        Decimal          @default(0) @map("total_net") @db.Decimal(16, 2)
+  notes           String?
+  createdById     String           @map("created_by") @db.Uuid
+  finalizedById   String?          @map("finalized_by") @db.Uuid
+  finalizedAt     DateTime?        @map("finalized_at")
+  paidAt          DateTime?        @map("paid_at")
+  cancelledAt     DateTime?        @map("cancelled_at")
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy       User             @relation("PayrollRunCreatedBy", fields: [createdById], references: [id])
+  finalizedBy     User?            @relation("PayrollRunFinalizedBy", fields: [finalizedById], references: [id])
+  items           PayrollItem[]
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  @@index([organizationId, periodYear, periodMonth])
+  @@index([organizationId, status])
+  @@map("payroll_runs")
+}
+
+// A snapshot of one employee's pay inside a run. Amounts are copied from the
+// salary record so later salary changes never alter a finalized run.
+model PayrollItem {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  payrollRunId   String       @map("payroll_run_id") @db.Uuid
+  employeeId     String       @map("employee_id") @db.Uuid
+  salaryRecordId String       @map("salary_record_id") @db.Uuid
+  currency       String       @db.Char(3)
+  baseSalary     Decimal      @map("base_salary") @db.Decimal(14, 2)
+  allowances     Decimal      @db.Decimal(14, 2)
+  deductions     Decimal      @db.Decimal(14, 2)
+  gross          Decimal      @db.Decimal(14, 2)
+  net            Decimal      @db.Decimal(14, 2)
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  payrollRun     PayrollRun   @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  employee       Employee     @relation(fields: [employeeId], references: [id])
+  salaryRecord   SalaryRecord @relation(fields: [salaryRecordId], references: [id])
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@unique([payrollRunId, employeeId])
+  @@index([organizationId, employeeId])
+  @@map("payroll_items")
 }
 
 model AuditLog {
   id             String        @id @default(uuid()) @db.Uuid
-  organizationId String?       @db.Uuid @map("organization_id")
+  organizationId String?       @map("organization_id") @db.Uuid
   occurredAt     DateTime      @default(now()) @map("occurred_at")
-  actorId        String?       @db.Uuid @map("actor_id")
+  actorId        String?       @map("actor_id") @db.Uuid
   actorEmail     String?       @map("actor_email")
   actorRole      String?       @map("actor_role")
   action         String
@@ -295,7 +444,7 @@ model AuditLog {
   targetId       String?       @map("target_id")
   ipAddress      String?       @map("ip_address")
   userAgent      String?       @map("user_agent")
-  correlationId  String        @default(uuid()) @db.Uuid @map("correlation_id")
+  correlationId  String        @default(uuid()) @map("correlation_id") @db.Uuid
   metadata       Json?
   previousHash   String        @map("previous_hash")
   hash           String
@@ -309,7 +458,7 @@ model AuditLog {
 
 model OutboxEvent {
   id             String        @id @default(uuid()) @db.Uuid
-  organizationId String?       @db.Uuid @map("organization_id")
+  organizationId String?       @map("organization_id") @db.Uuid
   topic          String
   eventKey       String        @map("event_key")
   eventType      String        @map("event_type")
@@ -328,7 +477,7 @@ model OutboxEvent {
 
 model AnalyticsSnapshot {
   id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @db.Uuid @map("organization_id")
+  organizationId String       @map("organization_id") @db.Uuid
   metricKey      String       @map("metric_key")
   dimension      String       @default("")
   value          Int          @default(0)

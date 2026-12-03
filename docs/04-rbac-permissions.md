@@ -10,11 +10,32 @@ Define who can do what, and allow Super Admin to grant or revoke permissions wit
 |---|---|---|
 | `SUPER_ADMIN` | Global | Full system control across all organizations |
 | `FINANCE` | Organization | Finance data within the active organization |
-| `TELEMARKETER` | Organization | Leads, calls, campaign data within the active organization |
+| `TELEMARKETER` | Shared read set + their own work: read/create/update leads, read/record calls, read campaigns, and `player:read` (look up players on the ChezaScore platform) |
+| `TELEMARKETER_LEAD` | The head (admin) of the telemarketers. Everything `TELEMARKETER` has, plus oversight of the whole team: `lead:read:all`, `call:read:all`, `lead:assign`, `lead:delete`, `campaign:manage`, `telemarketing:report:read`. Super Admin has the same oversight. Matches the default "Lead Telemarketer" designation in the Telemarketers department |
 | `SUPPORT` | Organization | Tickets and support reports within the active organization |
 | `TECH` | Organization | Devices, assets, technical operations within the active organization |
 
 Roles are labels with default permissions. They are not separate applications.
+
+### Default permissions per role
+
+A role only gets the data of its own area. Everything else is a per-user grant by Super Admin.
+
+| Role | Default permissions |
+|---|---|
+| `SUPER_ADMIN` | Every permission, in every organization |
+| `FINANCE` | `salary:*`, `payroll:*`, `finance:report:*`, and `audit:read` (which returns only finance, salary, and payroll entries for this role) |
+| `TELEMARKETER` | Shared read set + leads, calls, campaigns, and `player:read` (look up players on the ChezaScore platform) |
+| `SUPPORT` | Shared read set + tickets |
+| `TECH` | Shared read set + devices, assets, security events, login reports |
+
+The shared read set is `employee:read`, `department:read`, `designation:read`, `audit:read`, and `analytics:read`. `designation:manage` is Super Admin only by default.
+
+`FINANCE` does **not** get the shared read set. A Finance user cannot open the employee list, departments, or the analytics overview unless Super Admin grants `employee:read`, `department:read`, or `analytics:read` to that user. Finance screens show only the employee fields needed to pay someone: number, name, job title, status, and department. Contact details stay behind `employee:read`.
+
+All finance data is limited to the active organization from the JWT. There is no cross-organization finance permission.
+
+The source of truth for these defaults is `prisma/seed.ts`. Running the seed replaces each role's permission set, so changes take effect for existing users on the next seed (cached permissions expire within 5 minutes).
 
 ## Permission key format
 
@@ -51,7 +72,8 @@ employee:update
 employee:delete
 employee:export
 department:read
-department:manage
+designation:read
+designation:manage
 employee_document:read
 employee_document:upload
 employee_document:delete
@@ -91,11 +113,14 @@ lead:create
 lead:update
 lead:delete
 lead:assign
+lead:read:all
 call:read
 call:create
+call:read:all
 campaign:read
 campaign:manage
 telemarketing:report:read
+player:read
 ```
 
 ### Support
@@ -255,10 +280,11 @@ Seeding must be idempotent.
 
 | Permission | SUPER_ADMIN | FINANCE | TELEMARKETER | SUPPORT | TECH |
 |---|---:|---:|---:|---:|---:|
-| `employee:read` | yes | yes | yes | yes | yes |
+| `employee:read` | yes | no (grant per user) | yes | yes | yes |
 | `employee:create` | yes | no | no | no | no |
 | `salary:read` | yes | yes | no | no | no |
 | `lead:read` | yes | no | yes | no | no |
+| `player:read` | yes | no | yes | no | no |
 | `ticket:read` | yes | no | no | yes | no |
 | `device:read` | yes | no | no | no | yes |
 | `audit:read` | yes | scoped | scoped | scoped | scoped |

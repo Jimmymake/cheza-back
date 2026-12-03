@@ -42,6 +42,7 @@ export interface AuditQuery {
 const ROLE_CATEGORIES: Record<string, string[]> = {
   FINANCE: ['finance', 'salary', 'payroll'],
   TELEMARKETER: ['lead', 'call', 'campaign'],
+  TELEMARKETER_LEAD: ['lead', 'call', 'campaign'],
   SUPPORT: ['ticket', 'ticket_comment'],
   TECH: ['device', 'asset', 'security', 'tech', 'auth'],
 };

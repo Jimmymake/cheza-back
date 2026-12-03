@@ -197,15 +197,66 @@ GET    /api/v1/employees/:id
 PATCH  /api/v1/employees/:id
 DELETE /api/v1/employees/:id
 GET    /api/v1/departments
-POST   /api/v1/departments
-PATCH  /api/v1/departments/:id
+GET    /api/v1/designations
+POST   /api/v1/designations
+PATCH  /api/v1/designations/:id
+DELETE /api/v1/designations/:id
 ```
+
+Departments are a fixed list — Finance, Support, Tech, Telemarketers — created with every organization, so there is no endpoint to add, rename, or delete one. `GET /departments` returns them with `employeeCount`; the people in one come from `GET /employees?departmentId=<uuid>`.
+
+`POST /employees` does not need `employeeNumber`: when it is left out the server assigns the next number for the organization (`EMP-0001`, `EMP-0002`, ...). Numbers of deleted employees are not reused. `employmentStatus` defaults to `ACTIVE`. An employee with no `managerId` reports to the Super Admin.
+
+`POST /employees` with an `email` also creates the employee's login and emails them an invitation to set a password; see [11-email.md](11-email.md). `POST /employees` assigns the employee number itself: the next free `EMP-0001`, `EMP-0002`, … for the organization (numbers of deleted employees are not reused). `employeeNumber` may still be sent by an import, but the frontend never sends it. New employees are always `ACTIVE`; a status sent by anyone other than Super Admin is ignored on create. Only Super Admin can change `employmentStatus` afterwards (others get `403 PERMISSION_DENIED`), for example to `INACTIVE` or `TERMINATED`. Setting `TERMINATED` records today as the termination date; any other status clears it. An employee with no `managerId` reports to the Super Admin.
+
+Every organization starts with two designations, each tied to a department: **Lead Telemarketer** → Telemarketers and **Support Agent** → Support (`default-departments.ts`); more can be added.
+
+Creating an employee with an email also creates their login and emails an invitation (see `11-email.md`). The response adds `invitation`: `sent`, `failed`, `existing_user`, or `none`.
+
+```text
+POST /api/v1/employees/:id/invitation     employee:update   send the invitation again
+GET  /api/v1/auth/invitations/:token      public            who the invitation is for
+POST /api/v1/auth/invitations/accept      public            { token, password } -> activates the account
+```
+
+Designations need `designation:read` to list and `designation:manage` to change. The list returns every designation in the active organization with `employeeCount`. Names are unique per organization ignoring case (`409 DESIGNATION_EXISTS`). `POST` and `PATCH` accept `name`, `description`, and `departmentId` (`null` on `PATCH` removes the link); `PATCH` also accepts `isActive`. When a designation has a department, the server puts every employee given that designation into it — for example Accountant → Finance — whatever `departmentId` the client sends. `DELETE` only works when no employee holds the designation (`409 DESIGNATION_IN_USE`); make it inactive instead. Employees accept `designationId` on create and update (`null` on update removes it), and responses include `designation: { id, name }`.
 
 `organizationId` comes from the JWT and is never accepted in the request body.
 
 ### Future employee endpoints — not in v1
 
-Employee documents, leave requests, attendance, salary/payroll, and org chart endpoints are intentionally deferred. Their database tables can be added later without changing the tenant model.
+Employee documents, leave requests, attendance, and org chart endpoints are intentionally deferred. Their database tables can be added later without changing the tenant model.
+
+### Finance
+
+```http
+GET    /api/v1/salaries/employees
+GET    /api/v1/salaries/employees/:employeeId
+POST   /api/v1/salaries
+PATCH  /api/v1/salaries/:id
+GET    /api/v1/payroll/runs
+POST   /api/v1/payroll/runs
+GET    /api/v1/payroll/runs/:id
+POST   /api/v1/payroll/runs/:id/recalculate
+POST   /api/v1/payroll/runs/:id/finalize
+POST   /api/v1/payroll/runs/:id/mark-paid
+POST   /api/v1/payroll/runs/:id/cancel
+GET    /api/v1/finance/reports/summary?year=2026
+GET    /api/v1/finance/reports/payroll-runs/:id/departments
+GET    /api/v1/finance/reports/payroll-runs/:id/export
+```
+
+Every endpoint is limited to the active organization. Money amounts are returned as strings (`"1500.10"`) and sent as numbers with at most two decimal places. See [Finance](12-finance.md) for permissions and rules.
+
+### Players (ChezaScore platform)
+
+```http
+GET /api/v1/players/by-phone?phone=0712345678
+GET /api/v1/players/referrals/:code/owner
+GET /api/v1/players/referrals/:code/signups?page=1&limit=20
+```
+
+All three require `player:read`. See [ChezaScore platform](13-platform.md).
 
 ### Audit
 
@@ -218,11 +269,13 @@ GET /api/v1/audit-logs/export
 ### Analytics
 
 ```http
-GET /api/v1/analytics/overview
+GET /api/v1/analytics/overview?period=month&scope=organization
 GET /api/v1/analytics/security
 ```
 
-Finance, telemarketing, support, and tech chart endpoints are future extensions and are not part of v1.
+`/analytics/overview` requires `analytics:read`. `period` is `day`, `week`, `month`, or `year`; `scope=all` additionally requires `analytics:read:all` and is intended for global Super Admin. It returns one `stats` object with `{ value, previous }` counters for branches, shifts, departments, designations, employees, holidays, messages, and pending leaves. Counters without a backing model return zeros until those modules exist.
+
+Telemarketing, support, and tech chart endpoints are future extensions and are not part of v1.
 
 ## Example: create employee
 

@@ -1,9 +1,14 @@
-import { Controller, Get } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Controller, Get, Query } from '@nestjs/common';
+import { ApiBearerAuth, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { RequirePermissions } from '@/common/decorators/require-permissions.decorator';
 import { AuthUser } from '@/types/auth-user.interface';
 import { AnalyticsService } from './analytics.service';
+import {
+  OVERVIEW_PERIODS,
+  OVERVIEW_SCOPES,
+  OverviewQueryDto,
+} from './dto/overview-query.dto';
 
 @ApiTags('analytics')
 @ApiBearerAuth()
@@ -13,8 +18,14 @@ export class AnalyticsController {
 
   @Get('overview')
   @RequirePermissions('analytics:read')
-  overview(@CurrentUser() user: AuthUser) {
-    return this.analyticsService.overview(user);
+  @ApiQuery({ name: 'period', enum: OVERVIEW_PERIODS, required: false })
+  @ApiQuery({ name: 'scope', enum: OVERVIEW_SCOPES, required: false })
+  overview(@CurrentUser() user: AuthUser, @Query() query: OverviewQueryDto) {
+    return this.analyticsService.overview(
+      user,
+      query.period ?? 'month',
+      query.scope ?? 'organization',
+    );
   }
 
   @Get('security')

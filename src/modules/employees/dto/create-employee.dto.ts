@@ -10,9 +10,11 @@ import {
 import { EmploymentStatus } from '@prisma/client';
 
 export class CreateEmployeeDto {
+  /** Leave out to have the system assign the next number (EMP-0001, ...). */
+  @IsOptional()
   @IsString()
   @MinLength(2)
-  employeeNumber!: string;
+  employeeNumber?: string;
 
   @IsString()
   @MinLength(2)
@@ -38,6 +40,15 @@ export class CreateEmployeeDto {
   @IsUUID()
   departmentId?: string;
 
+  /**
+   * The employee's designation. When set, `jobTitle` is filled from its name.
+   * Send `null` on update to remove it.
+   */
+  @IsOptional()
+  @IsUUID()
+  designationId?: string | null;
+
+  /** Free-text title, used only when no designation is given. */
   @IsOptional()
   @IsString()
   jobTitle?: string;

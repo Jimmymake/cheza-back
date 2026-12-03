@@ -189,7 +189,39 @@ The organization id mirrors the session's active organization at issue time.
 
 ### Employee management
 
+#### `user_invitations`
+
+```text
+id              UUID PK
+organization_id UUID FK
+user_id         UUID FK
+token_hash      TEXT UNIQUE     -- SHA-256 of the emailed token; the token is never stored
+expires_at      TIMESTAMPTZ
+accepted_at     TIMESTAMPTZ nullable
+invited_by      UUID
+created_at      TIMESTAMPTZ
+```
+
+One-time links that let an invited employee create their password. `users.status` has an `INVITED` value for accounts waiting on one.
+
+#### `designations`
+
+```text
+id              UUID PK
+organization_id UUID FK
+name            TEXT            -- unique per organization
+description     TEXT nullable
+is_active       BOOLEAN         -- inactive ones cannot be newly assigned
+department_id   UUID FK nullable -- department its holders belong to
+created_at      TIMESTAMPTZ
+updated_at      TIMESTAMPTZ
+```
+
+A designation is a managed job title. `employees.designation_id` (nullable FK, `ON DELETE SET NULL`) links an employee to one. While linked, `employees.job_title` always equals the designation name: assigning sets it, renaming the designation updates every holder, and removing the designation from an employee clears it. The same holds for the department when the designation names one (`department_id`): assigning the designation places the employee in that department, a department sent by the client is ignored while the designation is held, and changing the designation's department moves every holder. `job_title` on its own is still accepted as free text for employees with no designation. The migration turned the job titles already on employees into designations and linked them.
+
 #### `departments`
+
+A fixed list per organization: Finance, Support, Tech, Telemarketers (`src/modules/employees/default-departments.ts`). Rows are created with the organization and by the seed; the API cannot add or remove them.
 
 ```text
 id              UUID PK
@@ -281,8 +313,6 @@ created_at    TIMESTAMPTZ
 Tables can be added when those modules are implemented:
 
 ```text
-salaries
-payroll_runs
 leads
 calls
 tickets
@@ -292,6 +322,54 @@ assets
 ```
 
 Every future business table must include `organization_id` and tenant-scoped indexes. Do not create business tables early without defined workflows. Version 1 implements only employee profiles and departments.
+
+### Finance
+
+Implemented in the `20261202180000_finance` migration. See [Finance](12-finance.md) for the rules.
+
+#### `salary_records`
+
+One row per pay change for an employee. Rows are never deleted; adding a new row closes the previous one.
+
+```text
+id              UUID PK
+organization_id UUID FK organizations
+employee_id     UUID FK employees
+currency        CHAR(3)
+base_salary     DECIMAL(14,2)
+allowances      DECIMAL(14,2)
+deductions      DECIMAL(14,2)
+effective_from  DATE
+effective_to    DATE NULL        -- NULL means still current
+notes           TEXT NULL
+created_by, updated_by, created_at, updated_at
+UNIQUE (organization_id, employee_id, effective_from)
+CHECK amounts >= 0, effective_to >= effective_from
+```
+
+#### `payroll_runs`
+
+```text
+id              UUID PK
+organization_id UUID FK organizations
+period_year, period_month, currency
+status          DRAFT | FINALIZED | PAID | CANCELLED
+employee_count, total_gross, total_deductions, total_net
+notes, created_by, finalized_by, finalized_at, paid_at, cancelled_at
+UNIQUE (organization_id, period_year, period_month, currency) WHERE status <> 'CANCELLED'
+```
+
+The partial unique index is written by hand in the migration because Prisma cannot express it in `schema.prisma`.
+
+#### `payroll_items`
+
+One row per employee in a run. Amounts are copied from the salary record so later salary changes never alter a run.
+
+```text
+id, organization_id, payroll_run_id, employee_id, salary_record_id
+currency, base_salary, allowances, deductions, gross, net
+UNIQUE (payroll_run_id, employee_id)
+```
 
 ### Audit and events
 

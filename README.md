@@ -48,6 +48,9 @@ Every request has an active organization from the JWT. All database queries, cac
 8. [WebSocket charts](docs/08-websocket-charts.md)
 9. [Deployment](docs/09-deployment.md)
 10. [Security](docs/10-security.md)
+11. [Email](docs/11-email.md)
+12. [Finance](docs/12-finance.md)
+13. [ChezaScore platform](docs/13-platform.md)
 
 ## Planned repository structure
 

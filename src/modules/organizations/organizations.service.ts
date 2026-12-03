@@ -8,6 +8,10 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuditService } from '@/modules/audit/audit.service';
 import { RbacService } from '@/modules/rbac/rbac.service';
 import { AuthUser } from '@/types/auth-user.interface';
+import {
+  DEFAULT_DEPARTMENTS,
+  DEFAULT_DESIGNATIONS,
+} from '@/modules/employees/default-departments';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { PermissionOverrideDto } from './dto/permission-override.dto';
 
@@ -42,6 +46,23 @@ export class OrganizationsService {
     const organization = await this.prisma.$transaction(async (tx) => {
       const created = await tx.organization.create({
         data: { name: dto.name, slug: dto.slug },
+      });
+      const departments = await tx.department.createManyAndReturn({
+        data: DEFAULT_DEPARTMENTS.map((name) => ({
+          organizationId: created.id,
+          name,
+        })),
+        select: { id: true, name: true },
+      });
+      await tx.designation.createMany({
+        data: DEFAULT_DESIGNATIONS.map((item) => ({
+          organizationId: created.id,
+          name: item.name,
+          description: item.description,
+          departmentId: departments.find(
+            (department) => department.name === item.department,
+          )?.id,
+        })),
       });
       await tx.organizationUser.create({
         data: {

@@ -1,8 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { RedisService } from '@/redis/redis.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import { startOfDayUtc } from '@/common/utils/crypto';
+import type {
+  OverviewPeriod,
+  OverviewScope,
+} from './dto/overview-query.dto';
 
 export const V1_METRIC_KEYS = [
   'active_users_today',
@@ -11,6 +15,29 @@ export const V1_METRIC_KEYS = [
   'refresh_reuse_detected_today',
 ] as const;
 
+function overviewPeriodStart(period: OverviewPeriod): Date {
+  const now = new Date();
+  const start = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+  );
+
+  switch (period) {
+    case 'day':
+      return start;
+    case 'week': {
+      const daysSinceMonday = (start.getUTCDay() + 6) % 7;
+      start.setUTCDate(start.getUTCDate() - daysSinceMonday);
+      return start;
+    }
+    case 'month':
+      start.setUTCDate(1);
+      return start;
+    case 'year':
+      start.setUTCMonth(0, 1);
+      return start;
+  }
+}
+
 @Injectable()
 export class AnalyticsService {
   constructor(
@@ -18,8 +45,71 @@ export class AnalyticsService {
     private readonly redis: RedisService,
   ) {}
 
-  async overview(user: AuthUser) {
-    return this.security(user.organizationId);
+  async overview(
+    user: AuthUser,
+    period: OverviewPeriod = 'month',
+    scope: OverviewScope = 'organization',
+  ) {
+    if (
+      scope === 'all' &&
+      !user.roles.includes('SUPER_ADMIN') &&
+      !user.permissions.includes('analytics:read:all')
+    ) {
+      throw new ForbiddenException({
+        code: 'PERMISSION_DENIED',
+        message: 'Missing required permission: analytics:read:all',
+      });
+    }
+
+    const organizationId = scope === 'all' ? null : user.organizationId;
+    const organizationFilter = organizationId ? { organizationId } : {};
+    const periodStart = overviewPeriodStart(period);
+    const employeeFilter = { ...organizationFilter, deletedAt: null };
+    const departmentFilter = { ...organizationFilter, isActive: true };
+    const designationFilter = { ...organizationFilter, isActive: true };
+
+    const [
+      departments,
+      departmentsAtStart,
+      employees,
+      employeesAtStart,
+      designations,
+      designationsAtStart,
+    ] = await Promise.all([
+      this.prisma.department.count({ where: departmentFilter }),
+      this.prisma.department.count({
+        where: { ...departmentFilter, createdAt: { lt: periodStart } },
+      }),
+      this.prisma.employee.count({ where: employeeFilter }),
+      this.prisma.employee.count({
+        where: { ...employeeFilter, createdAt: { lt: periodStart } },
+      }),
+      this.prisma.designation.count({ where: designationFilter }),
+      this.prisma.designation.count({
+        where: { ...designationFilter, createdAt: { lt: periodStart } },
+      }),
+    ]);
+
+    return {
+      data: {
+        organizationId,
+        generatedAt: new Date().toISOString(),
+        period,
+        stats: {
+          branches: { value: 0, previous: 0 },
+          shifts: { value: 0, previous: 0 },
+          departments: { value: departments, previous: departmentsAtStart },
+          designations: {
+            value: designations,
+            previous: designationsAtStart,
+          },
+          employees: { value: employees, previous: employeesAtStart },
+          holidays: { value: 0, previous: 0 },
+          messages: { value: 0, previous: 0 },
+          pendingLeaves: { value: 0, previous: 0 },
+        },
+      },
+    };
   }
 
   async security(organizationId: string, generatedBy?: AuthUser) {

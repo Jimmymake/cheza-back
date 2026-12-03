@@ -14,9 +14,13 @@ import { AnalyticsModule } from '@/modules/analytics/analytics.module';
 import { AuditModule } from '@/modules/audit/audit.module';
 import { AuthModule } from '@/modules/auth/auth.module';
 import { EmployeesModule } from '@/modules/employees/employees.module';
+import { InvitationsModule } from './modules/invitations/invitations.module';
+import { FinanceModule } from '@/modules/finance/finance.module';
 import { HealthModule } from '@/modules/health/health.module';
+import { MailModule } from '@/modules/mail/mail.module';
 import { OrganizationsModule } from '@/modules/organizations/organizations.module';
 import { OutboxModule } from '@/modules/outbox/outbox.module';
+import { PlatformModule } from '@/modules/platform/platform.module';
 import { RealtimeModule } from '@/modules/realtime/realtime.module';
 import { RbacModule } from '@/modules/rbac/rbac.module';
 
@@ -38,6 +42,10 @@ import { RbacModule } from '@/modules/rbac/rbac.module';
     AnalyticsModule,
     RealtimeModule,
     HealthModule,
+    MailModule,
+    FinanceModule,
+    InvitationsModule,
+    PlatformModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

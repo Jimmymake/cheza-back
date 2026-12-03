@@ -55,8 +55,32 @@ export default () => {
       ttlDays: Number(process.env.JWT_REFRESH_TTL_DAYS ?? 14),
     },
     corsOrigins: csv(process.env.CORS_ORIGINS),
+    app: {
+      // Where links in emails point. Defaults to the first allowed web origin.
+      frontendUrl:
+        process.env.FRONTEND_URL ||
+        csv(process.env.CORS_ORIGINS)[0] ||
+        'http://localhost:3001',
+      inviteTtlHours: Number(process.env.INVITE_TTL_HOURS ?? 72),
+    },
     auditGenesisHash:
       process.env.AUDIT_GENESIS_HASH ??
       '0000000000000000000000000000000000000000000000000000000000000000',
+    mail: {
+      apiUrl:
+        process.env.EMAIL_API_URL ??
+        'https://email.numberfever.com/send-email',
+      apiKey: process.env.EMAIL_API_KEY,
+      timeoutMs: Number(process.env.EMAIL_API_TIMEOUT_MS ?? 10_000),
+    },
+    platform: {
+      apiUrl: process.env.PLATFORM_API_URL || undefined,
+      phone: process.env.PLATFORM_API_PHONE || undefined,
+      password: process.env.PLATFORM_API_PASSWORD || undefined,
+      timeoutMs: Number(process.env.PLATFORM_API_TIMEOUT_MS ?? 10_000),
+      tokenTtlSeconds: Number(
+        process.env.PLATFORM_API_TOKEN_TTL_SECONDS ?? 600,
+      ),
+    },
   };
 };

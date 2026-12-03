@@ -28,6 +28,8 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: origins.length > 0 ? origins : true,
     credentials: true,
+    // Lets the browser app read the file name of CSV exports.
+    exposedHeaders: ['Content-Disposition'],
   });
 
   const swaggerConfig = new DocumentBuilder()
