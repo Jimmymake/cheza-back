@@ -91,10 +91,14 @@ export class OrganizationsService {
     return organization;
   }
 
+  /**
+   * Everyone in the organization, each with their roles and any permissions
+   * granted to or taken from them personally.
+   */
   async listUsers(orgId: string, user: AuthUser) {
     this.assertOrgAccess(orgId, user);
 
-    return this.prisma.organizationUser.findMany({
+    const members = await this.prisma.organizationUser.findMany({
       where: { organizationId: orgId },
       include: {
         user: {
@@ -104,11 +108,47 @@ export class OrganizationsService {
             firstName: true,
             lastName: true,
             status: true,
+            lastLoginAt: true,
           },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    const userIds = members.map((member) => member.userId);
+    const inThisOrg = {
+      userId: { in: userIds },
+      OR: [{ organizationId: orgId }, { organizationId: null }],
+    };
+    const [assignments, overrides] = await Promise.all([
+      this.prisma.userRole.findMany({
+        where: inThisOrg,
+        select: { userId: true, role: { select: { id: true, name: true } } },
+      }),
+      this.prisma.userPermission.findMany({
+        where: inThisOrg,
+        select: {
+          userId: true,
+          effect: true,
+          permission: { select: { key: true } },
+        },
+      }),
+    ]);
+
+    return members.map((member) => ({
+      ...member,
+      roles: assignments
+        .filter((item) => item.userId === member.userId)
+        .map((item) => item.role)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+      overrides: overrides
+        .filter((item) => item.userId === member.userId)
+        .map((item) => ({
+          permissionKey: item.permission.key,
+          effect: item.effect,
+        }))
+        .sort((a, b) => a.permissionKey.localeCompare(b.permissionKey)),
+    }));
   }
 
   async assignRole(
@@ -125,7 +165,9 @@ export class OrganizationsService {
 
     const isGlobalAdmin = user.roles.includes('SUPER_ADMIN');
     if (role.scope === 'GLOBAL' && !isGlobalAdmin) {
-      throw new ForbiddenException('Only global Super Admin can assign global roles');
+      throw new ForbiddenException(
+        'Only global Super Admin can assign global roles',
+      );
     }
 
     const targetOrganizationId = role.scope === 'GLOBAL' ? null : orgId;
@@ -283,7 +325,116 @@ export class OrganizationsService {
     });
     await this.rbac.invalidate(userId, orgId);
 
-    return { message: `Permission ${effect === 'GRANT' ? 'granted' : 'revoked'}` };
+    return {
+      message: `Permission ${effect === 'GRANT' ? 'granted' : 'revoked'}`,
+    };
+  }
+
+  /** Gives a permission to everyone holding a role. Super Admin only. */
+  async addRolePermission(
+    roleId: string,
+    permissionKey: string,
+    user: AuthUser,
+  ) {
+    return this.setRolePermission(roleId, permissionKey, true, user);
+  }
+
+  /** Takes a permission away from everyone holding a role. Super Admin only. */
+  async removeRolePermission(
+    roleId: string,
+    permissionKey: string,
+    user: AuthUser,
+  ) {
+    return this.setRolePermission(roleId, permissionKey, false, user);
+  }
+
+  private async setRolePermission(
+    roleId: string,
+    permissionKey: string,
+    granted: boolean,
+    user: AuthUser,
+  ) {
+    // Roles are shared by every organization, so only a Super Admin edits them.
+    if (!user.roles.includes('SUPER_ADMIN')) {
+      throw new ForbiddenException({
+        code: 'SUPER_ADMIN_ONLY',
+        message: 'Only a Super Admin can change what a role is allowed to do',
+      });
+    }
+
+    const [role, permission] = await Promise.all([
+      this.prisma.role.findUnique({ where: { id: roleId } }),
+      this.prisma.permission.findUnique({ where: { key: permissionKey } }),
+    ]);
+    if (!role) throw new NotFoundException('Role not found');
+    if (!permission) throw new NotFoundException('Permission not found');
+    if (role.name === 'SUPER_ADMIN') {
+      throw new BadRequestException({
+        code: 'ROLE_NOT_EDITABLE',
+        message: 'Super Admin always has every permission',
+      });
+    }
+
+    const key = {
+      roleId_permissionId: { roleId, permissionId: permission.id },
+    };
+    const existing = await this.prisma.rolePermission.findUnique({
+      where: key,
+    });
+    if (granted === Boolean(existing)) {
+      return {
+        message: granted
+          ? 'Role already has this permission'
+          : 'Role does not have this permission',
+      };
+    }
+
+    if (granted) {
+      await this.prisma.rolePermission.create({
+        data: { roleId, permissionId: permission.id },
+      });
+    } else {
+      await this.prisma.rolePermission.delete({ where: key });
+    }
+
+    await this.audit.log({
+      organizationId: user.organizationId,
+      actorId: user.userId,
+      action: granted ? 'role.permission.added' : 'role.permission.removed',
+      category: 'role',
+      targetType: 'role',
+      targetId: roleId,
+      correlationId: user.requestId,
+      metadata: { role: role.name, permissionKey },
+    });
+    await this.invalidateRole(roleId);
+
+    return {
+      message: granted
+        ? 'Permission added to role'
+        : 'Permission removed from role',
+    };
+  }
+
+  /** Drops the cached permissions of everyone who holds the role. */
+  private async invalidateRole(roleId: string): Promise<void> {
+    const holders = await this.prisma.userRole.findMany({
+      where: { roleId },
+      select: { userId: true, organizationId: true },
+    });
+    for (const holder of holders) {
+      const organizationIds = holder.organizationId
+        ? [holder.organizationId]
+        : (
+            await this.prisma.organizationUser.findMany({
+              where: { userId: holder.userId },
+              select: { organizationId: true },
+            })
+          ).map((membership) => membership.organizationId);
+      for (const organizationId of organizationIds) {
+        await this.rbac.invalidate(holder.userId, organizationId);
+      }
+    }
   }
 
   async roles() {
@@ -315,7 +466,9 @@ export class OrganizationsService {
       select: { id: true },
     });
     if (!membership) {
-      throw new BadRequestException('User is not an active member of the organization');
+      throw new BadRequestException(
+        'User is not an active member of the organization',
+      );
     }
   }
 
@@ -337,7 +490,9 @@ export class OrganizationsService {
         },
       });
       if (target) {
-        throw new BadRequestException('Cannot remove the last global Super Admin');
+        throw new BadRequestException(
+          'Cannot remove the last global Super Admin',
+        );
       }
     }
   }

@@ -41,7 +41,7 @@ export const envValidationSchema = Joi.object({
     '0000000000000000000000000000000000000000000000000000000000000000',
   ),
   AUDIT_RETENTION_MONTHS: Joi.number().default(24),
-  DEFAULT_ORGANIZATION_NAME: Joi.string().default('Cheza'),
+  DEFAULT_ORGANIZATION_NAME: Joi.string().default('ChezaScore'),
   DEFAULT_ORGANIZATION_SLUG: Joi.string().default('cheza'),
   SUPER_ADMIN_EMAIL: Joi.string()
     .email({ tlds: { allow: false } })

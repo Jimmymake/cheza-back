@@ -218,7 +218,7 @@ async function main() {
   }
 
   const slug = process.env.DEFAULT_ORGANIZATION_SLUG ?? 'cheza';
-  const organizationName = process.env.DEFAULT_ORGANIZATION_NAME ?? 'Cheza';
+  const organizationName = process.env.DEFAULT_ORGANIZATION_NAME ?? 'ChezaScore';
 
   const organization = await prisma.organization.upsert({
     where: { slug },

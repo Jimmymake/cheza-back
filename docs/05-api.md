@@ -185,8 +185,14 @@ GET    /api/v1/admin/organizations/:orgId/users/:id/permissions
 POST   /api/v1/admin/organizations/:orgId/users/:id/permissions/grant
 POST   /api/v1/admin/organizations/:orgId/users/:id/permissions/revoke
 GET    /api/v1/admin/roles
+POST   /api/v1/admin/roles/:roleId/permissions
+DELETE /api/v1/admin/roles/:roleId/permissions/:permissionKey
 GET    /api/v1/admin/permissions
 ```
+
+`GET .../users` returns each member with `roles` (`[{ id, name }]`) and `overrides` (`[{ permissionKey, effect }]`, the permissions granted to or denied that one person).
+
+The two `roles/:roleId/permissions` routes change what a whole role may do (body `{ "permissionKey": "lead:read" }` to add). They need `permission:grant` / `permission:revoke` **and** the Super Admin role, because roles are shared by every organization. The Super Admin role itself cannot be edited (`400 ROLE_NOT_EDITABLE`). Every holder's cached permissions are dropped, so the change applies on their next request. Note that `prisma/seed.ts` resets each role to its default permissions, so re-running the seed undoes changes made here.
 
 ### Employees — v1
 

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Post,
@@ -15,6 +16,7 @@ import { OrganizationsService } from './organizations.service';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { AssignRoleDto } from './dto/assign-role.dto';
 import { PermissionOverrideDto } from './dto/permission-override.dto';
+import { RolePermissionDto } from './dto/role-permission.dto';
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -74,12 +76,7 @@ export class AdminController {
     @Param('roleId', ParseUUIDPipe) roleId: string,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.organizationsService.removeRole(
-      orgId,
-      userId,
-      roleId,
-      user,
-    );
+    return this.organizationsService.removeRole(orgId, userId, roleId, user);
   }
 
   @Post('organizations/:orgId/users/:userId/permissions/grant')
@@ -108,6 +105,35 @@ export class AdminController {
   @RequirePermissions('user:read')
   roles() {
     return this.organizationsService.roles();
+  }
+
+  @Post('roles/:roleId/permissions')
+  @HttpCode(200)
+  @RequirePermissions('permission:grant')
+  addRolePermission(
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @Body() dto: RolePermissionDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.organizationsService.addRolePermission(
+      roleId,
+      dto.permissionKey,
+      user,
+    );
+  }
+
+  @Delete('roles/:roleId/permissions/:permissionKey')
+  @RequirePermissions('permission:revoke')
+  removeRolePermission(
+    @Param('roleId', ParseUUIDPipe) roleId: string,
+    @Param('permissionKey') permissionKey: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.organizationsService.removeRolePermission(
+      roleId,
+      permissionKey,
+      user,
+    );
   }
 
   @Get('permissions')

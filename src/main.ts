@@ -38,7 +38,7 @@ async function bootstrap(): Promise<void> {
   });
 
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('Cheza Back API')
+    .setTitle('ChezaScore API')
     .setDescription('Multi-company internal system and employee management API')
     .setVersion('1.0')
     .addBearerAuth()
