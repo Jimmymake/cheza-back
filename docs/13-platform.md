@@ -49,8 +49,16 @@ Every lookup writes a `player.lookup` audit entry. Phone numbers are not recorde
 | 502 | `PLATFORM_LOGIN_FAILED` | The platform rejected the service account, or returned no token |
 | 502 | `PLATFORM_UNAVAILABLE` | The platform timed out, errored, or returned something that is not JSON |
 
+## What the platform returns
+
+Confirmed against the live API with a `support` account:
+
+- `getAllUsers` replies `{ status, page, limit, total, totalPages, users: [...] }`. Each user has `_id`, `phone` (as `07…`), `username`, `referralCode`, `createdAt`, `accountStatus`, `referralsCount`, `wallet.balance`, and `referredBy`/`referredByCode` when referred. `search` matches a whole phone number in any format (`07…`, `254…`, `7…`), never part of one.
+- `GET /wallet/getAllTransactions?page=&limit=` returns every transaction, newest first, at most 100 per page: `phone`, `type` (`deposit`, …), `amount`, `status` (`pending`, `success`), `credited`, `createdAt`, `userID`. It ignores `search`, `phone`, `userID`, `type`, `status` and date filters.
+- `/admin/*` needs an `admin` role; `/payments` needs an API key and signature. Neither is used.
+
+Lead tracking builds on these two calls; see [14-telemarketing.md](14-telemarketing.md).
+
 ## Not built yet
 
-- Field mapping. The shape of the platform's player objects has not been confirmed, so replies are passed through as they are.
-- Deposits and withdrawals. The platform endpoints for those are not known yet.
 - Per-organization platform accounts. One service account serves every organization.

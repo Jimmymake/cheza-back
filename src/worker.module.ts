@@ -7,6 +7,8 @@ import { PrismaModule } from '@/prisma/prisma.module';
 import { RedisModule } from '@/redis/redis.module';
 import { AnalyticsConsumer } from '@/modules/analytics/analytics.consumer';
 import { AnalyticsService } from '@/modules/analytics/analytics.service';
+import { LeadTrackingService } from '@/modules/leads/lead-tracking.service';
+import { PlatformService } from '@/modules/platform/platform.service';
 import { OutboxPublisherService } from '@/modules/outbox/publisher.service';
 
 @Module({
@@ -24,6 +26,10 @@ import { OutboxPublisherService } from '@/modules/outbox/publisher.service';
     AnalyticsService,
     AnalyticsConsumer,
     OutboxPublisherService,
+    // Watches called numbers on the ChezaScore platform. The API process
+    // loads it too; a Redis lock keeps the two from running it at once.
+    PlatformService,
+    LeadTrackingService,
   ],
 })
 export class WorkerModule {}

@@ -1,0 +1,143 @@
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsEnum,
+  IsIn,
+  IsInt,
+  IsISO8601,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Max,
+  MaxLength,
+  Min,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { CallOutcome } from '@prisma/client';
+
+export const MAX_IMPORT_ROWS = 5000;
+export const MAX_ASSIGN_ROWS = 2000;
+
+export const LEAD_STAGES = [
+  'not_called',
+  'called',
+  'callback',
+  'registered',
+  'deposited',
+] as const;
+export type LeadStage = (typeof LEAD_STAGES)[number];
+
+export class ImportLeadRowDto {
+  /** As it appears in the file; the server tidies it up. */
+  @IsString()
+  @MaxLength(40)
+  phone!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  name?: string;
+}
+
+export class ImportLeadsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_IMPORT_ROWS)
+  @ValidateNested({ each: true })
+  @Type(() => ImportLeadRowDto)
+  leads!: ImportLeadRowDto[];
+
+  /** Hand every new number to this telemarketer straight away. */
+  @IsOptional()
+  @IsUUID()
+  assignToUserId?: string;
+}
+
+export class AssignLeadsDto {
+  /** The numbers to move. Leave out when using `takeUnassigned`. */
+  @ValidateIf((dto: AssignLeadsDto) => dto.takeUnassigned === undefined)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_ASSIGN_ROWS)
+  @IsUUID(undefined, { each: true })
+  leadIds?: string[];
+
+  /** Instead of picking numbers: take this many from the unassigned pool, oldest first. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_ASSIGN_ROWS)
+  takeUnassigned?: number;
+
+  /** The telemarketer to give them to; null puts them back in the pool. */
+  @ValidateIf((dto: AssignLeadsDto) => dto.userId !== null)
+  @IsUUID()
+  userId!: string | null;
+}
+
+export class LogCallDto {
+  @IsEnum(CallOutcome)
+  outcome!: CallOutcome;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  notes?: string;
+
+  /** When to ring again. Only kept for a CALL_BACK outcome. */
+  @IsOptional()
+  @IsISO8601()
+  callbackAt?: string;
+}
+
+export class LeadQueryDto {
+  /** A telemarketer's user id, or `unassigned`. Ignored for people who only see their own numbers. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  assignedTo?: string;
+
+  @IsOptional()
+  @IsIn(LEAD_STAGES)
+  stage?: LeadStage;
+
+  /** Part of a phone number. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+}
+
+export class LeadIdsQueryDto extends LeadQueryDto {
+  /** How many numbers to pick from the top of the list. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(MAX_ASSIGN_ROWS)
+  take!: number;
+}
+
+export class LeadSummaryQueryDto {
+  /** A telemarketer's user id, or `unassigned`. Only the lead and Super Admin can use it. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  assignedTo?: string;
+}

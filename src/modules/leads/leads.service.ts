@@ -1,0 +1,513 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { CallOutcome, Prisma } from '@prisma/client';
+import { AuditService } from '@/modules/audit/audit.service';
+import { PrismaService } from '@/prisma/prisma.service';
+import { AuthUser } from '@/types/auth-user.interface';
+import {
+  AssignLeadsDto,
+  ImportLeadsDto,
+  LeadQueryDto,
+  LogCallDto,
+} from './dto/lead.dto';
+import { normalizePhone } from './phone.util';
+
+/** Days after a call in which a registration or deposit counts for the caller. */
+export const TRACKING_WINDOW_DAYS = 30;
+const TELEMARKETING_ROLES = ['TELEMARKETER', 'TELEMARKETER_LEAD'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// Callbacks that are due come first, then numbers nobody has rung.
+const LIST_ORDER: Prisma.LeadOrderByWithRelationInput[] = [
+  { callbackAt: { sort: 'asc', nulls: 'last' } },
+  { callCount: 'asc' },
+  { createdAt: 'asc' },
+  { id: 'asc' },
+];
+
+const person = { select: { id: true, firstName: true, lastName: true } } as const;
+
+/** The Lead Telemarketer and Super Admin see every number; a telemarketer only their own. */
+function seesAll(user: AuthUser): boolean {
+  return (
+    user.roles.includes('SUPER_ADMIN') ||
+    user.permissions.includes('lead:read:all')
+  );
+}
+
+@Injectable()
+export class LeadsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** Numbers the caller may see: everything, or just what is assigned to them. */
+  private scope(user: AuthUser): Prisma.LeadWhereInput {
+    return {
+      organizationId: user.organizationId,
+      deletedAt: null,
+      ...(seesAll(user) ? {} : { assignedToId: user.userId }),
+    };
+  }
+
+  /** The caller's scope narrowed by the list filters. */
+  private filter(query: LeadQueryDto, user: AuthUser): Prisma.LeadWhereInput {
+    const where: Prisma.LeadWhereInput = { ...this.scope(user) };
+
+    if (seesAll(user) && query.assignedTo) {
+      if (query.assignedTo === 'unassigned') where.assignedToId = null;
+      else if (UUID.test(query.assignedTo)) where.assignedToId = query.assignedTo;
+      else throw new BadRequestException('assignedTo must be a user id or "unassigned"');
+    }
+    if (query.stage === 'not_called') where.callCount = 0;
+    if (query.stage === 'called') where.callCount = { gt: 0 };
+    if (query.stage === 'callback') where.callbackAt = { not: null };
+    if (query.stage === 'registered') where.registeredAt = { not: null };
+    if (query.stage === 'deposited') where.depositedAt = { not: null };
+
+    const digits = query.search?.replace(/\D/g, '');
+    if (digits) {
+      // People search the way they dial: 0712... is stored as 254712...
+      where.phone = { contains: digits.replace(/^0/, '') };
+    }
+    return where;
+  }
+
+  async findAll(query: LeadQueryDto, user: AuthUser) {
+    const page = Math.max(1, query.page ?? 1);
+    const limit = Math.min(100, Math.max(1, query.limit ?? 50));
+    const where = this.filter(query, user);
+
+    const [items, total] = await Promise.all([
+      this.prisma.lead.findMany({
+        where,
+        include: { assignedTo: person },
+        orderBy: LIST_ORDER,
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.lead.count({ where }),
+    ]);
+
+    return {
+      data: items,
+      meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
+    };
+  }
+
+  async findOne(id: string, user: AuthUser) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { ...this.scope(user), id },
+      include: {
+        assignedTo: person,
+        creditedTo: person,
+        calls: { orderBy: { calledAt: 'desc' }, include: { user: person } },
+        assignments: {
+          orderBy: { createdAt: 'desc' },
+          include: { fromUser: person, toUser: person, assignedBy: person },
+        },
+      },
+    });
+    if (!lead) throw new NotFoundException('Number not found');
+    // Who held the number before is the lead's business. A telemarketer gets
+    // the call reports, which they need to pick the conversation up, and
+    // nothing about how the number moved around the team.
+    return seesAll(user) ? lead : { ...lead, assignments: [] };
+  }
+
+  /**
+   * The ids of the first `take` numbers in a list, in the order the list shows
+   * them, so the lead can tick 50 or 140 in a row without paging through.
+   */
+  async firstIds(query: LeadQueryDto, take: number, user: AuthUser) {
+    const leads = await this.prisma.lead.findMany({
+      where: this.filter(query, user),
+      select: { id: true },
+      orderBy: LIST_ORDER,
+      take,
+    });
+    return { ids: leads.map((lead) => lead.id) };
+  }
+
+  /**
+   * The counts shown above the list, for the numbers the caller may see. The
+   * lead can narrow it to one telemarketer to see how that person is doing.
+   */
+  async summary(user: AuthUser, assignedTo?: string) {
+    const base = this.filter({ assignedTo }, user);
+    const now = new Date();
+    const [total, unassigned, notCalled, called, callbacksDue, registered, deposited] =
+      await Promise.all([
+        this.prisma.lead.count({ where: base }),
+        seesAll(user)
+          ? this.prisma.lead.count({ where: { ...base, assignedToId: null } })
+          : Promise.resolve(0),
+        this.prisma.lead.count({ where: { ...base, callCount: 0 } }),
+        this.prisma.lead.count({ where: { ...base, callCount: { gt: 0 } } }),
+        this.prisma.lead.count({ where: { ...base, callbackAt: { lte: now } } }),
+        this.prisma.lead.count({ where: { ...base, registeredAt: { not: null } } }),
+        this.prisma.lead.count({ where: { ...base, depositedAt: { not: null } } }),
+      ]);
+    // How the last call to each number went.
+    const byOutcome = await this.prisma.lead.groupBy({
+      by: ['lastOutcome'],
+      where: { ...base, lastOutcome: { not: null } },
+      _count: { _all: true },
+    });
+    const outcomes = Object.fromEntries(
+      Object.values(CallOutcome).map((outcome) => [
+        outcome,
+        byOutcome.find((row) => row.lastOutcome === outcome)?._count._all ?? 0,
+      ]),
+    ) as Record<CallOutcome, number>;
+    return {
+      outcomes,
+      scope: seesAll(user) ? 'all' : 'mine',
+      total,
+      unassigned,
+      notCalled,
+      called,
+      callbacksDue,
+      registered,
+      deposited,
+      trackingWindowDays: TRACKING_WINDOW_DAYS,
+    };
+  }
+
+  /** Every telemarketer in the organization with how their numbers are doing. */
+  async team(user: AuthUser) {
+    const organizationId = user.organizationId;
+    const members = await this.telemarketers(organizationId);
+    const ids = members.map((member) => member.id);
+    const base = { organizationId, deletedAt: null };
+
+    const [assigned, notCalled, calls, registered, deposited] = await Promise.all([
+      this.prisma.lead.groupBy({
+        by: ['assignedToId'],
+        where: { ...base, assignedToId: { in: ids } },
+        _count: { _all: true },
+      }),
+      this.prisma.lead.groupBy({
+        by: ['assignedToId'],
+        where: { ...base, assignedToId: { in: ids }, callCount: 0 },
+        _count: { _all: true },
+      }),
+      this.prisma.leadCall.groupBy({
+        by: ['userId'],
+        where: { organizationId, userId: { in: ids } },
+        _count: { _all: true },
+      }),
+      this.prisma.lead.groupBy({
+        by: ['creditedToId'],
+        where: { ...base, creditedToId: { in: ids }, registeredAt: { not: null } },
+        _count: { _all: true },
+      }),
+      this.prisma.lead.groupBy({
+        by: ['creditedToId'],
+        where: { ...base, creditedToId: { in: ids }, depositedAt: { not: null } },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const tally = <T extends { _count: { _all: number } }>(
+      rows: T[],
+      key: (row: T) => string | null,
+    ) => new Map(rows.map((row) => [key(row), row._count._all]));
+    const assignedBy = tally(assigned, (row) => row.assignedToId);
+    const notCalledBy = tally(notCalled, (row) => row.assignedToId);
+    const callsBy = tally(calls, (row) => row.userId);
+    const registeredBy = tally(registered, (row) => row.creditedToId);
+    const depositedBy = tally(deposited, (row) => row.creditedToId);
+
+    return members.map((member) => ({
+      ...member,
+      assigned: assignedBy.get(member.id) ?? 0,
+      notCalled: notCalledBy.get(member.id) ?? 0,
+      calls: callsBy.get(member.id) ?? 0,
+      registered: registeredBy.get(member.id) ?? 0,
+      deposited: depositedBy.get(member.id) ?? 0,
+    }));
+  }
+
+  /**
+   * Adds the numbers from an uploaded sheet. Numbers the organization already
+   * has are skipped, and so are rows that are not phone numbers; the answer
+   * says how many of each there were.
+   */
+  async import(dto: ImportLeadsDto, user: AuthUser) {
+    const organizationId = user.organizationId;
+    if (dto.assignToUserId) {
+      await this.assertTelemarketer(organizationId, dto.assignToUserId);
+    }
+
+    const rows = new Map<string, string | undefined>();
+    let invalid = 0;
+    let repeated = 0;
+    for (const row of dto.leads) {
+      const phone = normalizePhone(row.phone);
+      if (!phone) invalid++;
+      else if (rows.has(phone)) repeated++;
+      else rows.set(phone, row.name?.trim() || undefined);
+    }
+    const phones = [...rows.keys()];
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const existing = await tx.lead.findMany({
+        where: { organizationId, phone: { in: phones } },
+        select: { id: true, phone: true, deletedAt: true },
+      });
+      const known = new Set(existing.map((lead) => lead.phone));
+      // A number that was removed earlier comes back, history and all.
+      const removed = existing.filter((lead) => lead.deletedAt);
+      const fresh = phones.filter((phone) => !known.has(phone));
+      const now = new Date();
+      const assignedToId = dto.assignToUserId ?? null;
+
+      await tx.lead.createMany({
+        data: fresh.map((phone) => ({
+          organizationId,
+          phone,
+          name: rows.get(phone),
+          assignedToId,
+          assignedAt: assignedToId ? now : null,
+          createdById: user.userId,
+        })),
+      });
+      if (removed.length) {
+        await tx.lead.updateMany({
+          where: { id: { in: removed.map((lead) => lead.id) } },
+          data: {
+            deletedAt: null,
+            assignedToId,
+            assignedAt: assignedToId ? now : null,
+          },
+        });
+      }
+
+      if (assignedToId) {
+        const created = await tx.lead.findMany({
+          where: { organizationId, phone: { in: [...fresh, ...removed.map((l) => l.phone)] } },
+          select: { id: true },
+        });
+        await tx.leadAssignment.createMany({
+          data: created.map((lead) => ({
+            organizationId,
+            leadId: lead.id,
+            toUserId: assignedToId,
+            assignedById: user.userId,
+          })),
+        });
+      }
+
+      const summary = {
+        added: fresh.length + removed.length,
+        duplicates: existing.length - removed.length + repeated,
+        invalid,
+      };
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: user.userId,
+          action: 'lead.imported',
+          category: 'lead',
+          targetType: 'lead',
+          correlationId: user.requestId,
+          metadata: { ...summary, assignedToId },
+        },
+        tx,
+      );
+      return summary;
+    });
+
+    return result;
+  }
+
+  /** Hands numbers to a telemarketer, or back to the pool. Call history stays with the number. */
+  async assign(dto: AssignLeadsDto, user: AuthUser) {
+    const organizationId = user.organizationId;
+    const toUserId = dto.userId;
+    if (toUserId) await this.assertTelemarketer(organizationId, toUserId);
+
+    const moved = await this.prisma.$transaction(async (tx) => {
+      const leads = await tx.lead.findMany({
+        where: {
+          organizationId,
+          deletedAt: null,
+          ...(dto.takeUnassigned !== undefined
+            ? { assignedToId: null }
+            : { id: { in: dto.leadIds ?? [] } }),
+        },
+        select: { id: true, assignedToId: true },
+        orderBy: { createdAt: 'asc' },
+        ...(dto.takeUnassigned !== undefined ? { take: dto.takeUnassigned } : {}),
+      });
+      const changing = leads.filter((lead) => lead.assignedToId !== toUserId);
+      if (!changing.length) return 0;
+
+      await tx.lead.updateMany({
+        where: { id: { in: changing.map((lead) => lead.id) } },
+        data: { assignedToId: toUserId, assignedAt: toUserId ? new Date() : null },
+      });
+      await tx.leadAssignment.createMany({
+        data: changing.map((lead) => ({
+          organizationId,
+          leadId: lead.id,
+          fromUserId: lead.assignedToId,
+          toUserId,
+          assignedById: user.userId,
+        })),
+      });
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: user.userId,
+          action: toUserId ? 'lead.assigned' : 'lead.unassigned',
+          category: 'lead',
+          targetType: 'user',
+          targetId: toUserId,
+          correlationId: user.requestId,
+          metadata: { count: changing.length },
+        },
+        tx,
+      );
+      return changing.length;
+    });
+
+    return { moved };
+  }
+
+  /** The telemarketer's report of one call. Starts the 30-day watch on the number. */
+  async logCall(id: string, dto: LogCallDto, user: AuthUser) {
+    const lead = await this.findOne(id, user);
+    // Only the telemarketer holding the number reports on it. The lead hands
+    // numbers out and reads the reports; they do not write them.
+    if (lead.assignedToId !== user.userId) {
+      throw new ForbiddenException('This number is not assigned to you');
+    }
+    const wantsCallback = dto.outcome === CallOutcome.CALL_BACK;
+    if (wantsCallback && !dto.callbackAt) {
+      throw new BadRequestException('Say when to call back');
+    }
+
+    const now = new Date();
+    const callbackAt = wantsCallback ? new Date(dto.callbackAt!) : null;
+    const saidRegistered = dto.outcome === CallOutcome.ALREADY_REGISTERED;
+    const trackingUntil = new Date(
+      now.getTime() + TRACKING_WINDOW_DAYS * 24 * 60 * 60 * 1000,
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      const call = await tx.leadCall.create({
+        data: {
+          organizationId: user.organizationId,
+          leadId: id,
+          userId: user.userId,
+          outcome: dto.outcome,
+          notes: dto.notes?.trim() || null,
+          callbackAt,
+          calledAt: now,
+        },
+      });
+      await tx.lead.update({
+        where: { id },
+        data: {
+          callCount: { increment: 1 },
+          lastOutcome: dto.outcome,
+          lastCalledAt: now,
+          lastCalledById: user.userId,
+          callbackAt,
+          // Someone who was a player before the call is marked registered
+          // and earns nobody a credit, so there is nothing to watch for.
+          ...(saidRegistered
+            ? {
+                alreadyRegistered: true,
+                registeredAt: lead.registeredAt ?? now,
+                trackingUntil: null,
+              }
+            : lead.registeredAt
+              ? {}
+              : { trackingUntil }),
+        },
+      });
+      await this.audit.log(
+        {
+          organizationId: user.organizationId,
+          actorId: user.userId,
+          action: 'call.logged',
+          category: 'call',
+          targetType: 'lead',
+          targetId: id,
+          correlationId: user.requestId,
+          metadata: { callId: call.id, outcome: dto.outcome },
+        },
+        tx,
+      );
+    });
+
+    return this.findOne(id, user);
+  }
+
+  async remove(id: string, user: AuthUser) {
+    await this.findOne(id, user);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.lead.update({
+        where: { id },
+        data: { deletedAt: new Date(), assignedToId: null, assignedAt: null },
+      });
+      await this.audit.log(
+        {
+          organizationId: user.organizationId,
+          actorId: user.userId,
+          action: 'lead.deleted',
+          category: 'lead',
+          targetType: 'lead',
+          targetId: id,
+          correlationId: user.requestId,
+        },
+        tx,
+      );
+    });
+    return { message: 'Number removed' };
+  }
+
+  /** People who can be given numbers: anyone holding a telemarketing role here. */
+  private async telemarketers(organizationId: string) {
+    const users = await this.prisma.user.findMany({
+      where: {
+        deletedAt: null,
+        memberships: { some: { organizationId } },
+        roles: {
+          some: { organizationId, role: { name: { in: TELEMARKETING_ROLES } } },
+        },
+      },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        status: true,
+        roles: {
+          where: { organizationId, role: { name: { in: TELEMARKETING_ROLES } } },
+          select: { role: { select: { name: true } } },
+        },
+      },
+      orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
+    });
+    return users.map(({ roles, ...rest }) => ({
+      ...rest,
+      isLead: roles.some((item) => item.role.name === 'TELEMARKETER_LEAD'),
+    }));
+  }
+
+  private async assertTelemarketer(organizationId: string, userId: string) {
+    const members = await this.telemarketers(organizationId);
+    if (!members.some((member) => member.id === userId)) {
+      throw new NotFoundException('That person is not a telemarketer here');
+    }
+  }
+}

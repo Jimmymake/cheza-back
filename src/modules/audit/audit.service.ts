@@ -41,7 +41,8 @@ export interface AuditQuery {
 
 const ROLE_CATEGORIES: Record<string, string[]> = {
   FINANCE: ['finance', 'salary', 'payroll'],
-  TELEMARKETER: ['lead', 'call', 'campaign'],
+  // A telemarketer is not listed: they see only their own entries, never
+  // what other telemarketers did. The lead oversees the whole team.
   TELEMARKETER_LEAD: ['lead', 'call', 'campaign'],
   SUPPORT: ['ticket', 'ticket_comment'],
   TECH: ['device', 'asset', 'security', 'tech', 'auth'],

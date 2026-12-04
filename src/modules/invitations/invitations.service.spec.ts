@@ -37,6 +37,7 @@ function createService(config: Record<string, unknown> = {}) {
     employee: {
       findFirst: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
+      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
     },
     organizationUser: {
       upsert: jest.fn().mockResolvedValue({}),
@@ -133,6 +134,28 @@ describe('InvitationsService.prepareForEmployee', () => {
     expect(tx.employee.update).toHaveBeenCalledWith({
       where: { id: 'emp-1' },
       data: { userId: 'user-9' },
+    });
+  });
+
+  it('frees an email held by a deleted employee so it can be added again', async () => {
+    const { service, tx } = createService();
+    tx.user.findFirst.mockResolvedValue({
+      id: 'user-9',
+      email: 'jane.doe@cheza.co.ke',
+      firstName: 'Jane',
+      lastName: 'Doe',
+      status: 'ACTIVE',
+    });
+
+    await service.prepareForEmployee(tx as never, input);
+
+    expect(tx.employee.updateMany).toHaveBeenCalledWith({
+      where: {
+        organizationId: 'org-1',
+        userId: 'user-9',
+        deletedAt: { not: null },
+      },
+      data: { userId: null },
     });
   });
 

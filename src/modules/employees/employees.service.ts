@@ -14,6 +14,7 @@ import {
 import { OutboxService } from '@/modules/outbox/outbox.service';
 import { RbacService } from '@/modules/rbac/rbac.service';
 import { defaultRoleFor } from './default-departments';
+import { DeleteVerificationService } from './delete-verification.service';
 import { ensureDefaultRole } from './default-role';
 import { AuthUser } from '@/types/auth-user.interface';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -36,6 +37,7 @@ export class EmployeesService {
     private readonly outbox: OutboxService,
     private readonly invitations: InvitationsService,
     private readonly rbac: RbacService,
+    private readonly deleteVerification: DeleteVerificationService,
   ) {}
 
   async findAll(organizationId: string, query: EmployeeQueryDto) {
@@ -356,13 +358,22 @@ export class EmployeesService {
     return { invitation: await this.invitations.resend(id, user) };
   }
 
-  async remove(id: string, user: AuthUser) {
+  /** Step one of deleting: emails a one-time code to the person deleting. */
+  async sendDeleteCode(id: string, user: AuthUser) {
+    const employee = await this.findOne(user.organizationId, id);
+    return this.deleteVerification.send(employee, user);
+  }
+
+  /** Step two: deletes, but only with the code from `sendDeleteCode`. */
+  async remove(id: string, code: string, user: AuthUser) {
     await this.findOne(user.organizationId, id);
+    await this.deleteVerification.verify(id, code, user);
 
     await this.prisma.$transaction(async (tx) => {
       await tx.employee.update({
         where: { id },
-        data: { deletedAt: new Date(), updatedById: user.userId },
+        // The login is released so the same email can be added again later.
+        data: { deletedAt: new Date(), userId: null, updatedById: user.userId },
       });
       await this.audit.log(
         {
@@ -390,6 +401,7 @@ export class EmployeesService {
       );
     });
 
+    await this.deleteVerification.consume(id, user);
     return { message: 'Employee deleted' };
   }
 

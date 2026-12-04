@@ -1,0 +1,345 @@
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PlatformService } from '@/modules/platform/platform.service';
+import { PrismaService } from '@/prisma/prisma.service';
+import { RedisService } from '@/redis/redis.service';
+import {
+  PlatformDeposit,
+  findPlayer,
+  readTransactions,
+  toPlatformPhone,
+} from './platform-records';
+
+/** How often the platform is checked. */
+const RUN_EVERY_MS = 5 * 60 * 1000;
+/** Numbers looked up per run, and how many lookups go out at once. */
+const LOOKUPS_PER_RUN = 150;
+const LOOKUPS_AT_ONCE = 5;
+/** A called number that has not registered yet is looked up again this often. */
+const RECHECK_AFTER_MS = 3 * 60 * 60 * 1000;
+/** Transactions per page (the platform's maximum) and pages read per run. */
+const TRANSACTIONS_PER_PAGE = 100;
+const MAX_TRANSACTION_PAGES = 150;
+/**
+ * Each run reads this far back past where the last one stopped, because a
+ * deposit starts as "pending" and only becomes "success" a little later.
+ */
+const TRANSACTION_OVERLAP_MS = 2 * 60 * 60 * 1000;
+
+const LOCK_KEY = 'leads:tracking:lock';
+const CURSOR_KEY = 'leads:tracking:transactions-cursor';
+const LAST_RUN_KEY = 'leads:tracking:last-run';
+
+export interface TrackingResult {
+  configured: boolean;
+  /** False when another run was already going, so this one did nothing. */
+  ran: boolean;
+  lookedUp: number;
+  registered: number;
+  alreadyRegistered: number;
+  deposited: number;
+}
+
+type TrackedLead = Prisma.LeadGetPayload<{
+  select: { id: true; phone: true; trackingUntil: true; creditedToId: true };
+}>;
+
+/**
+ * Watches called numbers on the ChezaScore platform.
+ *
+ * Registration: each number is looked up by phone. A player who existed
+ * before the first call is marked "already registered" and counts for nobody;
+ * one who signed up after a call, inside the 30-day window, counts for the
+ * telemarketer who made the last call before the sign-up.
+ *
+ * Deposits: the platform cannot be asked about one number, so the newest
+ * transactions are read and matched against the numbers being watched.
+ *
+ * Runs every few minutes in whichever process loads it. A Redis lock keeps
+ * two processes from running it at once.
+ */
+@Injectable()
+export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(LeadTrackingService.name);
+  private timer?: NodeJS.Timeout;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly platform: PlatformService,
+  ) {}
+
+  onModuleInit(): void {
+    if (process.env.NODE_ENV === 'test') return;
+    // The first run waits a little so start-up is not slowed down.
+    this.timer = setTimeout(() => void this.loop(), 20_000);
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearTimeout(this.timer);
+  }
+
+  private async loop(): Promise<void> {
+    try {
+      await this.run();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(`Lead tracking run failed: ${reason}`);
+    } finally {
+      this.timer = setTimeout(() => void this.loop(), RUN_EVERY_MS);
+    }
+  }
+
+  async status() {
+    return {
+      configured: this.platform.isConfigured(),
+      lastRunAt: await this.redis.get(LAST_RUN_KEY),
+    };
+  }
+
+  /** One full check. Safe to call by hand; a run already in progress wins. */
+  async run(): Promise<TrackingResult> {
+    const result: TrackingResult = {
+      configured: this.platform.isConfigured(),
+      ran: false,
+      lookedUp: 0,
+      registered: 0,
+      alreadyRegistered: 0,
+      deposited: 0,
+    };
+    if (!result.configured) return result;
+
+    const locked = await this.redis
+      .getClient()
+      .set(LOCK_KEY, '1', 'EX', 240, 'NX');
+    if (!locked) return result;
+
+    try {
+      result.ran = true;
+      await this.checkRegistrations(result);
+      await this.checkDeposits(result);
+      await this.redis.set(LAST_RUN_KEY, new Date().toISOString());
+      if (result.registered || result.alreadyRegistered || result.deposited) {
+        this.logger.log(
+          `Tracking: ${result.registered} registered, ${result.alreadyRegistered} already registered, ${result.deposited} deposited`,
+        );
+      }
+      return result;
+    } finally {
+      await this.redis.del(LOCK_KEY);
+    }
+  }
+
+  /** Looks up numbers never checked, then called numbers still being watched. */
+  private async checkRegistrations(result: TrackingResult): Promise<void> {
+    const now = new Date();
+    const leads = await this.prisma.lead.findMany({
+      where: {
+        deletedAt: null,
+        registeredAt: null,
+        OR: [
+          { platformCheckedAt: null },
+          {
+            trackingUntil: { gt: now },
+            platformCheckedAt: { lt: new Date(now.getTime() - RECHECK_AFTER_MS) },
+          },
+        ],
+      },
+      select: { id: true, phone: true, trackingUntil: true, creditedToId: true },
+      orderBy: { platformCheckedAt: { sort: 'asc', nulls: 'first' } },
+      take: LOOKUPS_PER_RUN,
+    });
+
+    for (let index = 0; index < leads.length; index += LOOKUPS_AT_ONCE) {
+      const outcomes = await Promise.all(
+        leads
+          .slice(index, index + LOOKUPS_AT_ONCE)
+          .map((lead) => this.checkRegistration(lead)),
+      );
+      for (const outcome of outcomes) {
+        result.lookedUp++;
+        if (outcome === 'registered') result.registered++;
+        if (outcome === 'already') result.alreadyRegistered++;
+      }
+    }
+  }
+
+  /** Looks one number up and records what was found. */
+  private async checkRegistration(
+    lead: TrackedLead,
+  ): Promise<'none' | 'registered' | 'already'> {
+    const reply = await this.platform.findUserByPhone(toPlatformPhone(lead.phone));
+    const player = findPlayer(reply, lead.phone);
+    const checkedAt = new Date();
+
+    if (!player) {
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: { platformCheckedAt: checkedAt },
+      });
+      return 'none';
+    }
+
+    const firstCall = await this.prisma.leadCall.findFirst({
+      where: { leadId: lead.id },
+      orderBy: { calledAt: 'asc' },
+      select: { calledAt: true },
+    });
+    const inWindow =
+      firstCall !== null &&
+      player.registeredAt >= firstCall.calledAt &&
+      lead.trackingUntil !== null &&
+      player.registeredAt <= lead.trackingUntil;
+
+    if (!inWindow) {
+      // A player from before the call (or with no call at all) is nobody's
+      // conversion, so there is nothing further to watch for.
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          registeredAt: player.registeredAt,
+          alreadyRegistered: true,
+          trackingUntil: null,
+          platformCheckedAt: checkedAt,
+        },
+      });
+      return 'already';
+    }
+
+    await this.prisma.lead.update({
+      where: { id: lead.id },
+      data: {
+        registeredAt: player.registeredAt,
+        alreadyRegistered: false,
+        creditedToId: await this.callerBefore(lead.id, player.registeredAt),
+        platformCheckedAt: checkedAt,
+      },
+    });
+    return 'registered';
+  }
+
+  /** Reads the newest transactions and marks watched numbers that deposited. */
+  private async checkDeposits(result: TrackingResult): Promise<void> {
+    const cursor = await this.redis.get(CURSOR_KEY);
+    let stopAt: Date;
+    if (cursor) {
+      stopAt = new Date(new Date(cursor).getTime() - TRANSACTION_OVERLAP_MS);
+    } else {
+      // First run: go back to the oldest call still inside its window.
+      const oldest = await this.prisma.leadCall.findFirst({
+        where: { lead: { deletedAt: null, trackingUntil: { gt: new Date() } } },
+        orderBy: { calledAt: 'asc' },
+        select: { calledAt: true },
+      });
+      stopAt = oldest?.calledAt ?? new Date();
+    }
+
+    const deposits: PlatformDeposit[] = [];
+    let newest: Date | undefined;
+    let page = 1;
+    for (; page <= MAX_TRANSACTION_PAGES; page++) {
+      const batch = readTransactions(
+        await this.platform.listTransactions(page, TRANSACTIONS_PER_PAGE),
+      );
+      if (batch.times.length === 0) break;
+      for (const time of batch.times) {
+        if (!newest || time > newest) newest = time;
+      }
+      deposits.push(...batch.deposits.filter((deposit) => deposit.at >= stopAt));
+      // Newest first: once a whole page is older than the stop point, so is the rest.
+      if (batch.times.every((time) => time < stopAt)) break;
+    }
+    if (page > MAX_TRANSACTION_PAGES) {
+      this.logger.warn(
+        'Transaction history is longer than one run reads; older deposits were not checked',
+      );
+    }
+
+    result.deposited += await this.applyDeposits(deposits);
+    if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
+  }
+
+  /** Marks the watched numbers these deposits belong to. Returns how many. */
+  private async applyDeposits(deposits: PlatformDeposit[]): Promise<number> {
+    if (deposits.length === 0) return 0;
+    // A number's earliest deposit is the one that counts.
+    const earliest = new Map<string, Date>();
+    for (const deposit of [...deposits].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+      if (!earliest.has(deposit.phone)) earliest.set(deposit.phone, deposit.at);
+    }
+
+    const leads = await this.prisma.lead.findMany({
+      where: {
+        phone: { in: [...earliest.keys()] },
+        deletedAt: null,
+        depositedAt: null,
+        alreadyRegistered: false,
+        trackingUntil: { not: null },
+      },
+      select: {
+        id: true,
+        phone: true,
+        trackingUntil: true,
+        creditedToId: true,
+        registeredAt: true,
+      },
+    });
+
+    let marked = 0;
+    for (const lead of leads) {
+      // Someone who deposited has an account. Find out when it was opened
+      // first: a player from before the call does not count.
+      if (!lead.registeredAt) {
+        const outcome = await this.checkRegistration(lead);
+        if (outcome !== 'registered') continue;
+      }
+      // Any deposit inside the window counts, not only the earliest overall.
+      const firstCall = await this.prisma.leadCall.findFirst({
+        where: { leadId: lead.id },
+        orderBy: { calledAt: 'asc' },
+        select: { calledAt: true },
+      });
+      const qualifying = deposits
+        .filter(
+          (deposit) =>
+            deposit.phone === lead.phone &&
+            firstCall !== null &&
+            deposit.at >= firstCall.calledAt &&
+            deposit.at <= lead.trackingUntil!,
+        )
+        .sort((a, b) => a.at.getTime() - b.at.getTime())[0];
+      if (!qualifying) continue;
+
+      const current = await this.prisma.lead.findUnique({
+        where: { id: lead.id },
+        select: { creditedToId: true },
+      });
+      await this.prisma.lead.update({
+        where: { id: lead.id },
+        data: {
+          depositedAt: qualifying.at,
+          creditedToId:
+            current?.creditedToId ??
+            (await this.callerBefore(lead.id, qualifying.at)),
+        },
+      });
+      marked++;
+    }
+    return marked;
+  }
+
+  /** The telemarketer who made the last call at or before this moment. */
+  private async callerBefore(leadId: string, moment: Date): Promise<string | null> {
+    const call = await this.prisma.leadCall.findFirst({
+      where: { leadId, calledAt: { lte: moment } },
+      orderBy: { calledAt: 'desc' },
+      select: { userId: true },
+    });
+    return call?.userId ?? null;
+  }
+}

@@ -30,6 +30,11 @@ export const DEFAULT_DESIGNATIONS: ReadonlyArray<{
     description: 'Works leads and calls',
   },
   {
+    name: 'Accountant',
+    department: 'Finance',
+    description: 'Keeps the books and handles payroll',
+  },
+  {
     name: 'Support Agent',
     department: 'Support',
     description: 'Handles customer support tickets',

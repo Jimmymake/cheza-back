@@ -195,6 +195,7 @@ GET    /api/v1/employees
 POST   /api/v1/employees
 GET    /api/v1/employees/:id
 PATCH  /api/v1/employees/:id
+POST   /api/v1/employees/:id/delete-code
 DELETE /api/v1/employees/:id
 GET    /api/v1/departments
 GET    /api/v1/designations
@@ -209,7 +210,9 @@ Departments are a fixed list — Finance, Support, Tech, Telemarketers — creat
 
 `POST /employees` with an `email` also creates the employee's login and emails them an invitation to set a password; see [11-email.md](11-email.md). `POST /employees` assigns the employee number itself: the next free `EMP-0001`, `EMP-0002`, … for the organization (numbers of deleted employees are not reused). `employeeNumber` may still be sent by an import, but the frontend never sends it. New employees are always `ACTIVE`; a status sent by anyone other than Super Admin is ignored on create. Only Super Admin can change `employmentStatus` afterwards (others get `403 PERMISSION_DENIED`), for example to `INACTIVE` or `TERMINATED`. Setting `TERMINATED` records today as the termination date; any other status clears it. An employee with no `managerId` reports to the Super Admin.
 
-Every organization starts with two designations, each tied to a department: **Lead Telemarketer** → Telemarketers and **Support Agent** → Support (`default-departments.ts`); more can be added.
+Deleting an employee takes two steps, both guarded by `employee:delete`. `POST /employees/:id/delete-code` emails a 6-digit code to the signed-in user (not to the employee) and returns `{ sentTo, expiresInSeconds, resendInSeconds }`, where `sentTo` is the masked address. `DELETE /employees/:id` then needs the body `{ "code": "482913" }`. A code works once, for that user and that employee, for 10 minutes; only its hash is kept, in Redis. A wrong code is `400 DELETE_CODE_INVALID`; a missing, expired, or used code, or one guessed wrong 5 times, is `400 DELETE_CODE_EXPIRED`. Asking for another code within 60 seconds is `429 DELETE_CODE_RECENTLY_SENT`, and a mail failure is `503 DELETE_CODE_NOT_SENT`. Deleting also releases the employee's login link, so the same email can be added again.
+
+Every organization starts with four designations, each tied to a department: **Lead Telemarketer** and **Telemarketer** → Telemarketers, **Accountant** → Finance, and **Support Agent** → Support (`default-departments.ts`); more can be added.
 
 Creating an employee with an email also creates their login and emails an invitation (see `11-email.md`). The response adds `invitation`: `sent`, `failed`, `existing_user`, or `none`.
 
@@ -273,7 +276,7 @@ GET /api/v1/analytics/overview?period=month&scope=organization
 GET /api/v1/analytics/security
 ```
 
-`/analytics/overview` requires `analytics:read`. `period` is `day`, `week`, `month`, or `year`; `scope=all` additionally requires `analytics:read:all` and is intended for global Super Admin. It returns one `stats` object with `{ value, previous }` counters for branches, shifts, departments, designations, employees, holidays, messages, and pending leaves. Counters without a backing model return zeros until those modules exist.
+`/analytics/overview` requires `analytics:read`. `period` is `day`, `week`, `month`, or `year`; `scope=all` additionally requires `analytics:read:all` and is intended for global Super Admin. It returns one `stats` object with `{ value, previous }` counters for branches, shifts, departments, designations, employees, holidays, messages, and pending leaves. Counters without a backing model return zeros until those modules exist. The departments, designations, and employees counters are left out of `stats` for a user without `department:read`, `designation:read`, or `employee:read` respectively; branches has no permission of its own yet and follows `department:read`. Super Admin always gets all of them.
 
 Telemarketing, support, and tech chart endpoints are future extensions and are not part of v1.
 

@@ -68,26 +68,42 @@ export class AnalyticsService {
     const departmentFilter = { ...organizationFilter, isActive: true };
     const designationFilter = { ...organizationFilter, isActive: true };
 
-    const [
-      departments,
-      departmentsAtStart,
-      employees,
-      employeesAtStart,
-      designations,
-      designationsAtStart,
-    ] = await Promise.all([
-      this.prisma.department.count({ where: departmentFilter }),
-      this.prisma.department.count({
-        where: { ...departmentFilter, createdAt: { lt: periodStart } },
-      }),
-      this.prisma.employee.count({ where: employeeFilter }),
-      this.prisma.employee.count({
-        where: { ...employeeFilter, createdAt: { lt: periodStart } },
-      }),
-      this.prisma.designation.count({ where: designationFilter }),
-      this.prisma.designation.count({
-        where: { ...designationFilter, createdAt: { lt: periodStart } },
-      }),
+    // A statistic is only for people who may open the page behind it, so
+    // roles without the employee directory do not get its counts either.
+    // Branches have no permission of their own yet and follow departments.
+    const can = (permission: string) =>
+      user.roles.includes('SUPER_ADMIN') ||
+      user.permissions.includes(permission);
+    const countPair = async (
+      allowed: boolean,
+      count: (createdBefore?: Date) => Promise<number>,
+    ) =>
+      allowed
+        ? { value: await count(), previous: await count(periodStart) }
+        : undefined;
+
+    const [departments, employees, designations] = await Promise.all([
+      countPair(can('department:read'), (before) =>
+        this.prisma.department.count({
+          where: before
+            ? { ...departmentFilter, createdAt: { lt: before } }
+            : departmentFilter,
+        }),
+      ),
+      countPair(can('employee:read'), (before) =>
+        this.prisma.employee.count({
+          where: before
+            ? { ...employeeFilter, createdAt: { lt: before } }
+            : employeeFilter,
+        }),
+      ),
+      countPair(can('designation:read'), (before) =>
+        this.prisma.designation.count({
+          where: before
+            ? { ...designationFilter, createdAt: { lt: before } }
+            : designationFilter,
+        }),
+      ),
     ]);
 
     return {
@@ -96,14 +112,13 @@ export class AnalyticsService {
         generatedAt: new Date().toISOString(),
         period,
         stats: {
-          branches: { value: 0, previous: 0 },
+          ...(can('department:read')
+            ? { branches: { value: 0, previous: 0 } }
+            : {}),
           shifts: { value: 0, previous: 0 },
-          departments: { value: departments, previous: departmentsAtStart },
-          designations: {
-            value: designations,
-            previous: designationsAtStart,
-          },
-          employees: { value: employees, previous: employeesAtStart },
+          ...(departments ? { departments } : {}),
+          ...(designations ? { designations } : {}),
+          ...(employees ? { employees } : {}),
           holidays: { value: 0, previous: 0 },
           messages: { value: 0, previous: 0 },
           pendingLeaves: { value: 0, previous: 0 },

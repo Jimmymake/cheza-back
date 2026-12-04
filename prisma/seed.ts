@@ -98,13 +98,10 @@ const roles: Array<[string, RoleScope, string]> = [
   ['TECH', RoleScope.ORGANIZATION, 'Devices, assets, and security within an organization'],
 ];
 
-const sharedOrgPermissions = [
-  'employee:read',
-  'department:read',
-  'designation:read',
-  'audit:read',
-  'analytics:read',
-];
+// What Telemarketers, their lead, Support and Tech all start with. None of
+// them sees the employee directory, the departments or the designations; a
+// Super Admin can still grant any of those to one user.
+const sharedOrgPermissions = ['audit:read', 'analytics:read'];
 
 const rolePermissions: Record<string, string[]> = {
   SUPER_ADMIN: permissionCatalog.map(([key]) => key),
@@ -121,11 +118,11 @@ const rolePermissions: Record<string, string[]> = {
     'finance:report:read',
     'finance:report:export',
   ],
-  // A telemarketer works their own leads and calls.
+  // A telemarketer works the numbers handed to them and reports each call.
+  // Adding numbers is the Lead Telemarketer's job.
   TELEMARKETER: [
     ...sharedOrgPermissions,
     'lead:read',
-    'lead:create',
     'lead:update',
     'call:read',
     'call:create',

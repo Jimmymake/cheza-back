@@ -95,6 +95,13 @@ export class InvitationsService {
       });
     }
 
+    // A deleted employee no longer holds its login, so the email is free to
+    // be used again. Deleting releases the link; this covers older rows.
+    await tx.employee.updateMany({
+      where: { organizationId, userId: user.id, deletedAt: { not: null } },
+      data: { userId: null },
+    });
+
     const linked = await tx.employee.findFirst({
       where: { organizationId, userId: user.id, id: { not: input.employeeId } },
       select: { id: true },

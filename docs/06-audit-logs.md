@@ -244,7 +244,8 @@ Verification job:
 |---|---|
 | Global `SUPER_ADMIN` | All organizations and all categories |
 | `FINANCE` | Active organization only: `finance.*`, `salary.*`, `payroll.*`, own `auth.*` |
-| `TELEMARKETER` | Active organization only: `lead.*`, `call.*`, `campaign.*`, own `auth.*` |
+| `TELEMARKETER` | Active organization only: their own entries, never another telemarketer's |
+| `TELEMARKETER_LEAD` | Active organization only: `lead.*`, `call.*`, `campaign.*` for the whole team, own `auth.*` |
 | `SUPPORT` | Active organization only: `ticket.*`, `ticket_comment.*`, own `auth.*` |
 | `TECH` | Active organization only: `device.*`, `asset.*`, `security.*`, own `auth.*` |
 

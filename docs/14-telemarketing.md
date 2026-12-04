@@ -1,0 +1,69 @@
+# 14 — Telemarketing: phone numbers and calls
+
+The Lead Telemarketer uploads phone numbers and hands them to telemarketers. A telemarketer rings each number on their own phone and records how the call went. Code lives in `src/modules/leads/`.
+
+## Flow
+
+1. **Upload.** The lead uploads an Excel or CSV file. The browser reads the file and sends the rows to `POST /leads/import`.
+2. **Assign.** The lead gives numbers to a telemarketer, either the ones ticked in the table or a chosen amount from the unassigned pool.
+3. **Call and report.** The telemarketer sees only their own numbers, calls one, and saves a report: an outcome, notes, and a date when the outcome is "call back".
+4. **Watch.** A report starts a 30-day window (`tracking_until`). A registration or deposit on the ChezaScore platform inside that window counts for the telemarketer (`credited_to_id`).
+
+## Data
+
+| Table | Holds |
+|---|---|
+| `leads` | One row per phone number per organization, who it is assigned to, the last call, and the registration/deposit state |
+| `lead_calls` | One row per call report |
+| `lead_assignments` | Every hand-over of a number, so a moved number keeps its story |
+
+Phone numbers are stored as digits with the country code (`254712345678`). `0712 345 678`, `+254712345678` and `712345678` (Excel drops the leading zero) all become that. See `phone.util.ts`.
+
+A removed number is soft-deleted. Uploading it again brings it back with its call history.
+
+## Endpoints
+
+| Endpoint | Permission | Does |
+|---|---|---|
+| `GET /leads` | `lead:read` | Paged list. Filters: `assignedTo` (user id or `unassigned`), `stage` (`not_called`, `called`, `callback`, `registered`, `deposited`), `search` (part of a number) |
+| `GET /leads/summary` | `lead:read` | Counts for the numbers the caller may see, with how the last call to each went (`outcomes`). The lead can add `assignedTo=<user id>` for one telemarketer's results |
+| `GET /leads/ids` | `lead:assign` | `take` plus the list filters. The ids of the first `take` numbers of that list, so the lead can tick 50 or 140 in a row |
+| `GET /leads/team` | `lead:read:all` | Every telemarketer with assigned, not called, calls, registered, deposited |
+| `POST /leads/import` | `lead:create` | `{ leads: [{ phone, name? }], assignToUserId? }`, at most 5000 rows. Returns `{ added, duplicates, invalid }` |
+| `POST /leads/assign` | `lead:assign` | `{ leadIds, userId }` or `{ takeUnassigned, userId }`. `userId: null` moves numbers back to the pool |
+| `GET /leads/:id` | `lead:read` | One number with its call reports and hand-overs |
+| `POST /leads/:id/calls` | `call:create` | `{ outcome, notes?, callbackAt? }`. `callbackAt` is required for `CALL_BACK`. Only the telemarketer the number is assigned to may report; the lead hands numbers out and reads the reports |
+| `DELETE /leads/:id` | `lead:delete` | Soft-deletes the number |
+
+Without `lead:read:all` a user only ever sees and reports on numbers assigned to them; another person's number answers `404`. Their summary counts only their own numbers, the team table is closed to them, a number's hand-over history is left out, and the audit log shows them only their own entries. Only the Lead Telemarketer and Super Admin see how other telemarketers are doing.
+
+Outcomes: `INTERESTED`, `NOT_INTERESTED`, `CALL_BACK`, `NO_ANSWER`, `UNREACHABLE`, `WRONG_NUMBER`, `ALREADY_REGISTERED`. `ALREADY_REGISTERED` marks the number registered, credits nobody, and starts no window.
+
+Who can be given numbers: anyone holding `TELEMARKETER` or `TELEMARKETER_LEAD` in the organization. Only the lead (and Super Admin) has `lead:create`, `lead:assign`, `lead:delete` and `lead:read:all`.
+
+## ChezaScore tracking
+
+`lead-tracking.service.ts` checks the platform every 5 minutes. It runs in whichever process loads it (the API and the worker both do); a Redis lock keeps two from running at once. It does nothing while the `PLATFORM_API_*` settings are empty.
+
+**Registration.** A number is looked up with `GET /user/getAllUsers?search=<phone>`; the player's `createdAt` is the registration date.
+
+| Case | Result |
+|---|---|
+| No player | Only `platform_checked_at` is updated |
+| Player created before the first call, or the number was never called | `already_registered = true`, no credit, the window is closed |
+| Player created after a call and inside the window | `registered_at` is set and `credited_to_id` is the telemarketer who made the last call before the sign-up |
+
+Every uploaded number is looked up once, which is how numbers that are already players get marked. A called number that has not registered is looked up again every 3 hours until its window ends. At most 150 lookups per run, 5 at a time.
+
+**Deposits.** The platform has no "deposits for this number" call for our account: `GET /wallet/getAllTransactions` returns every transaction, newest first, 100 per page, and ignores filters. So each run reads the newest pages back to where the previous run stopped (kept in Redis, with a 2-hour overlap because a deposit is `pending` before it is `success`) and matches successful deposits by phone against watched numbers. A deposit counts when it falls between the first call and the end of the window and the player is not an already-registered one. The very first run reads back to the oldest call still inside its window, at most 150 pages.
+
+| Endpoint | Permission | Does |
+|---|---|---|
+| `GET /leads/tracking` | `lead:read:all` | `{ configured, lastRunAt }` |
+| `POST /leads/tracking/run` | `lead:read:all` | Runs a check now and returns what it found |
+
+Limits: status is up to 5 minutes behind; if Redis loses the stop point, the next run re-reads from the oldest open call; deposits by already-registered players are not counted.
+
+## Not built yet
+
+- Campaigns and telemarketing reports.

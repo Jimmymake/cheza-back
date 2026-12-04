@@ -1,0 +1,191 @@
+import { LeadTrackingService } from './lead-tracking.service';
+import { findPlayer, readTransactions, toPlatformPhone } from './platform-records';
+
+const CALLED = new Date('2026-12-01T10:00:00Z');
+const WINDOW_END = new Date('2026-12-31T10:00:00Z');
+
+function createService(options: {
+  leads?: unknown[];
+  depositLeads?: unknown[];
+  users?: unknown[];
+  transactions?: unknown[];
+  firstCall?: { calledAt: Date } | null;
+}) {
+  const store = new Map<string, string>();
+  const prisma = {
+    lead: {
+      findMany: jest
+        .fn()
+        .mockResolvedValueOnce(options.leads ?? [])
+        .mockResolvedValueOnce(options.depositLeads ?? []),
+      update: jest.fn().mockResolvedValue({}),
+      findUnique: jest.fn().mockResolvedValue({ creditedToId: null }),
+    },
+    leadCall: {
+      findFirst: jest.fn(async (args: { orderBy: { calledAt: string } }) =>
+        args.orderBy.calledAt === 'asc'
+          ? options.firstCall === undefined
+            ? { calledAt: CALLED }
+            : options.firstCall
+          : { userId: 'user-tm' },
+      ),
+    },
+  };
+  const redis = {
+    get: jest.fn(async (key: string) => store.get(key) ?? null),
+    set: jest.fn(async (key: string, value: string) => void store.set(key, value)),
+    del: jest.fn(async (key: string) => void store.delete(key)),
+    getClient: () => ({ set: jest.fn().mockResolvedValue('OK') }),
+  };
+  const platform = {
+    isConfigured: jest.fn().mockReturnValue(true),
+    findUserByPhone: jest.fn().mockResolvedValue({ users: options.users ?? [] }),
+    listTransactions: jest
+      .fn()
+      .mockResolvedValueOnce({ transactions: options.transactions ?? [] })
+      .mockResolvedValue({ transactions: [] }),
+  };
+  const service = new LeadTrackingService(
+    prisma as never,
+    redis as never,
+    platform as never,
+  );
+  return { service, prisma, platform, store };
+}
+
+const lead = {
+  id: 'lead-1',
+  phone: '254712345678',
+  trackingUntil: WINDOW_END,
+  creditedToId: null,
+};
+
+describe('LeadTrackingService', () => {
+  it('does nothing when the platform is not set up', async () => {
+    const { service, platform, prisma } = createService({});
+    platform.isConfigured.mockReturnValue(false);
+
+    const result = await service.run();
+
+    expect(result).toMatchObject({ configured: false, ran: false });
+    expect(prisma.lead.findMany).not.toHaveBeenCalled();
+  });
+
+  it('only notes the check when the number has no account yet', async () => {
+    const { service, prisma, platform } = createService({ leads: [lead] });
+
+    const result = await service.run();
+
+    expect(platform.findUserByPhone).toHaveBeenCalledWith('0712345678');
+    expect(result).toMatchObject({ lookedUp: 1, registered: 0, alreadyRegistered: 0 });
+    expect(prisma.lead.update.mock.calls[0][0].data).toEqual({
+      platformCheckedAt: expect.any(Date),
+    });
+  });
+
+  it('credits the caller when the person signed up after the call', async () => {
+    const { service, prisma } = createService({
+      leads: [lead],
+      users: [{ phone: '0712345678', createdAt: '2026-12-03T08:00:00Z' }],
+    });
+
+    const result = await service.run();
+
+    expect(result.registered).toBe(1);
+    expect(prisma.lead.update.mock.calls[0][0].data).toMatchObject({
+      registeredAt: new Date('2026-12-03T08:00:00Z'),
+      alreadyRegistered: false,
+      creditedToId: 'user-tm',
+    });
+  });
+
+  it('marks a player from before the call as already registered, with no credit', async () => {
+    const { service, prisma } = createService({
+      leads: [lead],
+      users: [{ phone: '0712345678', createdAt: '2026-06-01T08:00:00Z' }],
+    });
+
+    const result = await service.run();
+
+    expect(result).toMatchObject({ registered: 0, alreadyRegistered: 1 });
+    const data = prisma.lead.update.mock.calls[0][0].data;
+    expect(data).toMatchObject({ alreadyRegistered: true, trackingUntil: null });
+    expect(data).not.toHaveProperty('creditedToId');
+  });
+
+  it('marks an uploaded number that nobody has called yet as already registered', async () => {
+    const { service } = createService({
+      leads: [{ ...lead, trackingUntil: null }],
+      users: [{ phone: '0712345678', createdAt: '2026-12-03T08:00:00Z' }],
+      firstCall: null,
+    });
+
+    expect((await service.run()).alreadyRegistered).toBe(1);
+  });
+
+  it('marks a deposit made inside the window and remembers where it stopped', async () => {
+    const { service, prisma, store } = createService({
+      depositLeads: [{ ...lead, registeredAt: new Date('2026-12-03T08:00:00Z') }],
+      transactions: [
+        { phone: '0712345678', type: 'deposit', status: 'success', createdAt: '2026-12-04T09:00:00Z' },
+        { phone: '0712345678', type: 'deposit', status: 'pending', createdAt: '2026-12-03T09:00:00Z' },
+        { phone: '0799000111', type: 'withdrawal', status: 'success', createdAt: '2026-12-02T09:00:00Z' },
+      ],
+    });
+
+    const result = await service.run();
+
+    expect(result.deposited).toBe(1);
+    expect(prisma.lead.update.mock.calls[0][0].data).toEqual({
+      depositedAt: new Date('2026-12-04T09:00:00Z'),
+      creditedToId: 'user-tm',
+    });
+    expect(store.get('leads:tracking:transactions-cursor')).toBe('2026-12-04T09:00:00.000Z');
+  });
+
+  it('ignores a deposit made before the first call', async () => {
+    const { service, prisma } = createService({
+      depositLeads: [{ ...lead, registeredAt: new Date('2026-12-03T08:00:00Z') }],
+      transactions: [
+        { phone: '0712345678', type: 'deposit', status: 'success', createdAt: '2026-12-01T09:59:00Z' },
+      ],
+    });
+    // Stop point is the first call, so the page is read but the deposit is too early.
+    const result = await service.run();
+
+    expect(result.deposited).toBe(0);
+    expect(prisma.lead.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('platform records', () => {
+  it('matches the player by phone, not by anything else the search found', () => {
+    const reply = {
+      users: [
+        { phone: '0700111222', createdAt: '2026-01-01T00:00:00Z' },
+        { phone: '0712345678', createdAt: '2026-02-02T00:00:00Z' },
+      ],
+    };
+    expect(findPlayer(reply, '254712345678')?.registeredAt).toEqual(
+      new Date('2026-02-02T00:00:00Z'),
+    );
+    expect(findPlayer(reply, '254799999999')).toBeNull();
+    expect(findPlayer(null, '254712345678')).toBeNull();
+  });
+
+  it('keeps only successful deposits', () => {
+    const { deposits, times } = readTransactions({
+      transactions: [
+        { phone: '0712345678', type: 'deposit', status: 'success', createdAt: '2026-12-04T09:00:00Z' },
+        { phone: '0712345678', type: 'deposit', status: 'failed', createdAt: '2026-12-04T08:00:00Z' },
+      ],
+    });
+    expect(deposits).toEqual([{ phone: '254712345678', at: new Date('2026-12-04T09:00:00Z') }]);
+    expect(times).toHaveLength(2);
+  });
+
+  it('sends Kenyan numbers the way the platform stores them', () => {
+    expect(toPlatformPhone('254712345678')).toBe('0712345678');
+    expect(toPlatformPhone('255712345678')).toBe('255712345678');
+  });
+});

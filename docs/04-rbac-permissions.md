@@ -10,8 +10,8 @@ Define who can do what, and allow Super Admin to grant or revoke permissions wit
 |---|---|---|
 | `SUPER_ADMIN` | Global | Full system control across all organizations |
 | `FINANCE` | Organization | Finance data within the active organization |
-| `TELEMARKETER` | Shared read set + their own work: read/create/update leads, read/record calls, read campaigns, and `player:read` (look up players on the ChezaScore platform) |
-| `TELEMARKETER_LEAD` | The head (admin) of the telemarketers. Everything `TELEMARKETER` has, plus oversight of the whole team: `lead:read:all`, `call:read:all`, `lead:assign`, `lead:delete`, `campaign:manage`, `telemarketing:report:read`. Super Admin has the same oversight. Matches the default "Lead Telemarketer" designation in the Telemarketers department |
+| `TELEMARKETER` | Shared read set + their own work: read/update the leads assigned to them (adding numbers is the lead's job, so no `lead:create`), read/record calls, read campaigns, and `player:read` (look up players on the ChezaScore platform) |
+| `TELEMARKETER_LEAD` | The head (admin) of the telemarketers. Everything `TELEMARKETER` has, plus oversight of the whole team: `lead:create` (upload numbers), `lead:read:all`, `call:read:all`, `lead:assign`, `lead:delete`, `campaign:manage`, `telemarketing:report:read`. Super Admin has the same oversight. Matches the default "Lead Telemarketer" designation in the Telemarketers department |
 | `SUPPORT` | Organization | Tickets and support reports within the active organization |
 | `TECH` | Organization | Devices, assets, technical operations within the active organization |
 
@@ -25,11 +25,11 @@ A role only gets the data of its own area. Everything else is a per-user grant b
 |---|---|
 | `SUPER_ADMIN` | Every permission, in every organization |
 | `FINANCE` | `salary:*`, `payroll:*`, `finance:report:*`, and `audit:read` (which returns only finance, salary, and payroll entries for this role) |
-| `TELEMARKETER` | Shared read set + leads, calls, campaigns, and `player:read` (look up players on the ChezaScore platform) |
+| `TELEMARKETER`, `TELEMARKETER_LEAD` | Shared read set + leads, calls, campaigns, and `player:read` (look up players on the ChezaScore platform); the lead also gets the team oversight permissions |
 | `SUPPORT` | Shared read set + tickets |
 | `TECH` | Shared read set + devices, assets, security events, login reports |
 
-The shared read set is `employee:read`, `department:read`, `designation:read`, `audit:read`, and `analytics:read`. `designation:manage` is Super Admin only by default.
+The shared read set is `audit:read` and `analytics:read`. No organization role gets `employee:read`, `department:read`, or `designation:read`: only Super Admin sees the employee directory, the departments, and the designations, unless Super Admin grants one of them to a user. `designation:manage` is Super Admin only by default.
 
 `FINANCE` does **not** get the shared read set. A Finance user cannot open the employee list, departments, or the analytics overview unless Super Admin grants `employee:read`, `department:read`, or `analytics:read` to that user. Finance screens show only the employee fields needed to pay someone: number, name, job title, status, and department. Contact details stay behind `employee:read`.
 
@@ -280,7 +280,9 @@ Seeding must be idempotent.
 
 | Permission | SUPER_ADMIN | FINANCE | TELEMARKETER | SUPPORT | TECH |
 |---|---:|---:|---:|---:|---:|
-| `employee:read` | yes | no (grant per user) | yes | yes | yes |
+| `employee:read` | yes | no (grant per user) | no (grant per user) | no (grant per user) | no (grant per user) |
+| `department:read` | yes | no (grant per user) | no (grant per user) | no (grant per user) | no (grant per user) |
+| `designation:read` | yes | no (grant per user) | no (grant per user) | no (grant per user) | no (grant per user) |
 | `employee:create` | yes | no | no | no | no |
 | `salary:read` | yes | yes | no | no | no |
 | `lead:read` | yes | no | yes | no | no |

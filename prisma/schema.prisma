@@ -60,6 +60,17 @@ enum PayrollRunStatus {
   CANCELLED
 }
 
+// How a telemarketer's call to a number went.
+enum CallOutcome {
+  INTERESTED
+  NOT_INTERESTED
+  CALL_BACK
+  NO_ANSWER
+  UNREACHABLE
+  WRONG_NUMBER
+  ALREADY_REGISTERED
+}
+
 model Organization {
   id                 String              @id @default(uuid()) @db.Uuid
   name               String
@@ -81,6 +92,7 @@ model Organization {
   salaryRecords      SalaryRecord[]
   payrollRuns        PayrollRun[]
   payrollItems       PayrollItem[]
+  leads              Lead[]
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @updatedAt @map("updated_at")
 
@@ -131,6 +143,12 @@ model User {
   updatedSalaryRecords SalaryRecord[]     @relation("SalaryRecordUpdatedBy")
   createdPayrollRuns   PayrollRun[]       @relation("PayrollRunCreatedBy")
   finalizedPayrollRuns PayrollRun[]       @relation("PayrollRunFinalizedBy")
+  assignedLeads        Lead[]             @relation("LeadAssignedTo")
+  creditedLeads        Lead[]             @relation("LeadCreditedTo")
+  leadCalls            LeadCall[]         @relation("LeadCallUser")
+  leadAssignmentsFrom  LeadAssignment[]   @relation("LeadAssignmentFrom")
+  leadAssignmentsTo    LeadAssignment[]   @relation("LeadAssignmentTo")
+  leadAssignmentsMade  LeadAssignment[]   @relation("LeadAssignmentBy")
   createdAt            DateTime           @default(now()) @map("created_at")
   updatedAt            DateTime           @updatedAt @map("updated_at")
   deletedAt            DateTime?          @map("deleted_at")
@@ -497,4 +515,83 @@ model ProcessedEvent {
 
   @@id([id, consumerName])
   @@map("processed_events")
+}
+
+// A phone number the telemarketing team works. The Lead Telemarketer uploads
+// numbers and hands them to telemarketers; each call is a LeadCall. After a
+// call the number is watched until `trackingUntil` for a registration and a
+// deposit on the ChezaScore platform, credited to `creditedToId`.
+model Lead {
+  id                String           @id @default(uuid()) @db.Uuid
+  organizationId    String           @map("organization_id") @db.Uuid
+  /// Digits only, with country code: 254712345678.
+  phone             String
+  name              String?
+  assignedToId      String?          @map("assigned_to_id") @db.Uuid
+  assignedAt        DateTime?        @map("assigned_at")
+  callCount         Int              @default(0) @map("call_count")
+  lastOutcome       CallOutcome?     @map("last_outcome")
+  lastCalledAt      DateTime?        @map("last_called_at")
+  lastCalledById    String?          @map("last_called_by_id") @db.Uuid
+  callbackAt        DateTime?        @map("callback_at")
+  /// End of the window in which a registration or deposit counts for the caller.
+  trackingUntil     DateTime?        @map("tracking_until")
+  /// True when the number was a platform player before anyone called it.
+  alreadyRegistered Boolean          @default(false) @map("already_registered")
+  registeredAt      DateTime?        @map("registered_at")
+  depositedAt       DateTime?        @map("deposited_at")
+  /// The telemarketer whose call the registration is counted for.
+  creditedToId      String?          @map("credited_to_id") @db.Uuid
+  platformCheckedAt DateTime?        @map("platform_checked_at")
+  createdById       String           @map("created_by") @db.Uuid
+  organization      Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedTo        User?            @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  creditedTo        User?            @relation("LeadCreditedTo", fields: [creditedToId], references: [id], onDelete: SetNull)
+  calls             LeadCall[]
+  assignments       LeadAssignment[]
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+  deletedAt         DateTime?        @map("deleted_at")
+
+  @@unique([organizationId, phone])
+  @@index([organizationId, assignedToId])
+  @@index([organizationId, trackingUntil])
+  @@map("leads")
+}
+
+// One call a telemarketer made to a lead, with their report of how it went.
+model LeadCall {
+  id             String      @id @default(uuid()) @db.Uuid
+  organizationId String      @map("organization_id") @db.Uuid
+  leadId         String      @map("lead_id") @db.Uuid
+  userId         String      @map("user_id") @db.Uuid
+  outcome        CallOutcome
+  notes          String?
+  callbackAt     DateTime?   @map("callback_at")
+  calledAt       DateTime    @default(now()) @map("called_at")
+  lead           Lead        @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  user           User        @relation("LeadCallUser", fields: [userId], references: [id])
+  createdAt      DateTime    @default(now()) @map("created_at")
+
+  @@index([leadId, calledAt])
+  @@index([organizationId, userId, calledAt])
+  @@map("lead_calls")
+}
+
+// Who a lead was handed to, and by whom. Kept so a moved number keeps its story.
+model LeadAssignment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  leadId         String   @map("lead_id") @db.Uuid
+  fromUserId     String?  @map("from_user_id") @db.Uuid
+  toUserId       String?  @map("to_user_id") @db.Uuid
+  assignedById   String   @map("assigned_by_id") @db.Uuid
+  lead           Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  fromUser       User?    @relation("LeadAssignmentFrom", fields: [fromUserId], references: [id], onDelete: SetNull)
+  toUser         User?    @relation("LeadAssignmentTo", fields: [toUserId], references: [id], onDelete: SetNull)
+  assignedBy     User     @relation("LeadAssignmentBy", fields: [assignedById], references: [id])
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([leadId, createdAt])
+  @@map("lead_assignments")
 }

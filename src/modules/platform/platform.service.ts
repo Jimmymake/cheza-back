@@ -10,6 +10,7 @@ import { RedisService } from '@/redis/redis.service';
 const TOKEN_KEY = 'platform:token';
 const LOGIN_PATH = '/user/login';
 const USERS_PATH = '/user/getAllUsers';
+const TRANSACTIONS_PATH = '/wallet/getAllTransactions';
 /** Stop using a token this long before the platform says it expires. */
 const EXPIRY_MARGIN_SECONDS = 60;
 
@@ -89,6 +90,15 @@ export class PlatformService {
   /** The platform user who owns this referral code. */
   findReferralCodeOwner(code: string) {
     return this.get(USERS_PATH, { referralCode: code });
+  }
+
+  /**
+   * One page of every wallet transaction on the platform, newest first. The
+   * platform ignores any filter here, so callers page through and pick out
+   * what they need. At most 100 per page.
+   */
+  listTransactions(page = 1, limit = 100) {
+    return this.get(TRANSACTIONS_PATH, { page, limit });
   }
 
   private async get(path: string, query: Query): Promise<unknown> {

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -14,6 +15,7 @@ import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { RequirePermissions } from '@/common/decorators/require-permissions.decorator';
 import { AuthUser } from '@/types/auth-user.interface';
 import { EmployeesService } from './employees.service';
+import { DeleteEmployeeDto } from './dto/delete-employee.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { UpdateEmployeeDto } from './dto/update-employee.dto';
 import { EmployeeQueryDto } from './dto/employee-query.dto';
@@ -64,12 +66,24 @@ export class EmployeesController {
     return this.employeesService.update(id, dto, user);
   }
 
+  /** Emails the caller the code that `DELETE /employees/:id` requires. */
+  @Post(':id/delete-code')
+  @HttpCode(200)
+  @RequirePermissions('employee:delete')
+  sendDeleteCode(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.employeesService.sendDeleteCode(id, user);
+  }
+
   @Delete(':id')
   @RequirePermissions('employee:delete')
   remove(
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DeleteEmployeeDto,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.employeesService.remove(id, user);
+    return this.employeesService.remove(id, dto.code, user);
   }
 }

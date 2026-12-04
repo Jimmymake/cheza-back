@@ -31,7 +31,18 @@ describe('AnalyticsService.overview', () => {
   it('aggregates real counts for the active organization', async () => {
     const { service, prisma } = createService();
 
-    const result = await service.overview(createUser(), 'month', 'organization');
+    const result = await service.overview(
+      createUser({
+        permissions: [
+          'analytics:read',
+          'employee:read',
+          'department:read',
+          'designation:read',
+        ],
+      }),
+      'month',
+      'organization',
+    );
     const stats = result.data.stats;
 
     expect(result.data.organizationId).toBe('org-1');
@@ -51,6 +62,26 @@ describe('AnalyticsService.overview', () => {
         where: expect.objectContaining({ organizationId: 'org-1', deletedAt: null }),
       }),
     );
+  });
+
+  it('leaves out directory statistics the user may not see', async () => {
+    const { service, prisma } = createService();
+
+    const result = await service.overview(
+      createUser({ permissions: ['analytics:read'] }),
+      'month',
+      'organization',
+    );
+    const stats = result.data.stats;
+
+    expect(stats).not.toHaveProperty('branches');
+    expect(stats).not.toHaveProperty('departments');
+    expect(stats).not.toHaveProperty('designations');
+    expect(stats).not.toHaveProperty('employees');
+    expect(stats.shifts).toEqual({ value: 0, previous: 0 });
+    expect(prisma.employee.count).not.toHaveBeenCalled();
+    expect(prisma.department.count).not.toHaveBeenCalled();
+    expect(prisma.designation.count).not.toHaveBeenCalled();
   });
 
   it('rejects a global scope without analytics:read:all', async () => {
