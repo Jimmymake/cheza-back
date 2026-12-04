@@ -60,7 +60,7 @@ const permissionCatalog: Array<[string, string]> = [
   ['campaign:read', 'View campaigns'],
   ['campaign:manage', 'Manage campaigns'],
   ['call_script:read', 'View the call script'],
-  ['telemarketing:report:read', 'View telemarketing reports'],
+  ['telemarketing:report:read', 'View telemarketer performance'],
   ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],
   ['ticket:read:all', 'View every ticket, not only your own'],
@@ -122,6 +122,8 @@ const rolePermissions: Record<string, string[]> = {
     'payroll:run',
     'finance:report:read',
     'finance:report:export',
+    // The operations review: how the telemarketers are doing.
+    'telemarketing:report:read',
   ],
   // A telemarketer works the numbers handed to them and reports each call.
   // Adding numbers is the Lead Telemarketer's job.

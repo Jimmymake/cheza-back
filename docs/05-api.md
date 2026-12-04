@@ -184,11 +184,14 @@ DELETE /api/v1/admin/organizations/:orgId/users/:id/roles/:roleId
 GET    /api/v1/admin/organizations/:orgId/users/:id/permissions
 POST   /api/v1/admin/organizations/:orgId/users/:id/permissions/grant
 POST   /api/v1/admin/organizations/:orgId/users/:id/permissions/revoke
+POST   /api/v1/admin/organizations/:orgId/users/:id/password-reset
 GET    /api/v1/admin/roles
 POST   /api/v1/admin/roles/:roleId/permissions
 DELETE /api/v1/admin/roles/:roleId/permissions/:permissionKey
 GET    /api/v1/admin/permissions
 ```
+
+`POST .../password-reset` (`user:update`) is for a person who forgot their password: it emails them a one-time link to `<frontend>/reset-password?token=...`, valid for 60 minutes, and returns `{ outcome: "sent" | "failed", sentTo, expiresInMinutes }`. The current password keeps working until the link is used. Using it (`POST /auth/invitations/accept`, the same route as an invitation; `GET /auth/invitations/:token` returns `purpose: "PASSWORD_RESET"`) sets the new password, clears any lockout and signs the person out everywhere. It is refused for someone who has not created a password yet (`400 NO_PASSWORD_YET`, resend the invitation instead) and for an account that is not active (`400 USER_NOT_ACTIVE`). Only the hash of the token is stored (`user_invitations.purpose`).
 
 `GET .../users` returns each member with `roles` (`[{ id, name }]`) and `overrides` (`[{ permissionKey, effect }]`, the permissions granted to or denied that one person).
 

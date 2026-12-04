@@ -43,33 +43,6 @@ export interface AuditQuery {
 /** Written on every session renewal; they drown out everything else. */
 const ROUTINE_ACTIONS = ['auth.refreshed'];
 
-/**
- * Which audit areas a permission opens. Someone who is not a Super Admin sees
- * their own entries plus every area one of their permissions unlocks.
- *
- * Leads and calls need the `:all` permission on purpose: a telemarketer with
- * plain `lead:read` must never see what other telemarketers did.
- */
-const PERMISSION_CATEGORIES: Record<string, string[]> = {
-  'salary:read': ['salary'],
-  'payroll:read': ['payroll'],
-  'finance:report:read': ['finance'],
-  'lead:read:all': ['lead'],
-  'call:read:all': ['call'],
-  'campaign:manage': ['campaign'],
-  // Like leads: plain `ticket:read` shows a person only their own tickets.
-  'ticket:read:all': ['ticket', 'ticket_comment'],
-  'device:read': ['device'],
-  'asset:read': ['asset'],
-  'security:event:read': ['security'],
-  'tech:report:read': ['tech'],
-  'auth:report:read': ['auth'],
-  'employee:read:all': ['employee'],
-  'department:read': ['department'],
-  'designation:read': ['designation'],
-  'user:read': ['user', 'role', 'permission'],
-};
-
 @Injectable()
 export class AuditService {
   private readonly genesisHash: string;
@@ -150,22 +123,19 @@ export class AuditService {
       }
     } else {
       where.organizationId = user.organizationId;
-      // `audit:read:all` opens the whole organization's log.
+      // Everyone sees only what they did themselves. `audit:read:all`, which
+      // a Super Admin can give to a role or a person, opens the whole
+      // organization's log.
       if (!user.permissions.includes('audit:read:all')) {
-        const categories = new Set<string>();
-        for (const permission of user.permissions) {
-          for (const category of PERMISSION_CATEGORIES[permission] ?? []) {
-            categories.add(category);
-          }
-        }
-        where.OR = [
-          { category: { in: [...categories] } },
-          { actorId: user.userId },
-        ];
+        where.actorId = user.userId;
       }
     }
 
-    if (query.actorId) where.actorId = query.actorId;
+    // Filtering by person only widens nothing: someone limited to their own
+    // entries stays limited to them.
+    if (query.actorId && where.actorId === undefined) {
+      where.actorId = query.actorId;
+    }
     if (query.action || query.hideRoutine) {
       where.action = {
         ...(query.action

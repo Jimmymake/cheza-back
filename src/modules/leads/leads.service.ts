@@ -476,7 +476,7 @@ export class LeadsService {
   }
 
   /** People who can be given numbers: anyone holding a telemarketing role here. */
-  private async telemarketers(organizationId: string) {
+  async telemarketers(organizationId: string) {
     const users = await this.prisma.user.findMany({
       where: {
         deletedAt: null,

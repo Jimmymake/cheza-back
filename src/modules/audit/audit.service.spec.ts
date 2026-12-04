@@ -34,17 +34,14 @@ async function whereFor(user: AuthUser) {
 }
 
 describe('AuditService.findAll visibility', () => {
-  it('shows a person only their own entries when no permission opens an area', async () => {
+  it('shows a person only their own entries', async () => {
     const where = await whereFor(createUser({}));
 
     expect(where.organizationId).toBe('org-1');
-    expect(where.OR).toEqual([
-      { category: { in: [] } },
-      { actorId: 'user-1' },
-    ]);
+    expect(where.actorId).toBe('user-1');
   });
 
-  it('opens the areas a person has permissions for, whatever their role', async () => {
+  it('keeps it to their own entries whatever else they may see in the app', async () => {
     const where = await whereFor(
       createUser({
         roles: ['FINANCE'],
@@ -52,20 +49,16 @@ describe('AuditService.findAll visibility', () => {
       }),
     );
 
-    expect(where.OR[0].category.in.sort()).toEqual(
-      ['lead', 'permission', 'role', 'salary', 'user'].sort(),
-    );
+    expect(where.actorId).toBe('user-1');
+    expect(where.OR).toBeUndefined();
   });
 
-  it("does not open other telemarketers' work with plain lead and call access", async () => {
-    const where = await whereFor(
-      createUser({
-        roles: ['TELEMARKETER'],
-        permissions: ['audit:read', 'lead:read', 'call:read', 'call:create', 'campaign:read'],
-      }),
-    );
+  it('does not let a limited person look up someone else by id', async () => {
+    const { service, prisma } = createService();
 
-    expect(where.OR[0].category.in).toEqual([]);
+    await service.findAll({ actorId: 'user-2' }, createUser({}));
+
+    expect(prisma.auditLog.findMany.mock.calls[0][0].where.actorId).toBe('user-1');
   });
 
   it('opens the whole organization with audit:read:all', async () => {
@@ -74,13 +67,13 @@ describe('AuditService.findAll visibility', () => {
     );
 
     expect(where.organizationId).toBe('org-1');
-    expect(where.OR).toBeUndefined();
+    expect(where.actorId).toBeUndefined();
   });
 
   it('lets a Super Admin see every organization', async () => {
     const where = await whereFor(createUser({ roles: ['SUPER_ADMIN'] }));
 
     expect(where.organizationId).toBeUndefined();
-    expect(where.OR).toBeUndefined();
+    expect(where.actorId).toBeUndefined();
   });
 });

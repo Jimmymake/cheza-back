@@ -29,6 +29,8 @@ A removed number is soft-deleted. Uploading it again brings it back with its cal
 | `GET /leads/summary` | `lead:read` | Counts for the numbers the caller may see, with how the last call to each went (`outcomes`). The lead can add `assignedTo=<user id>` for one telemarketer's results |
 | `GET /leads/ids` | `lead:assign` | `take` plus the list filters. The ids of the first `take` numbers of that list, so the lead can tick 50 or 140 in a row |
 | `GET /leads/team` | `lead:read:all` | Every telemarketer with assigned, not called, calls, registered, deposited |
+| `GET /leads/performance` | `telemarketing:report:read` | Work over a period (`from`, `to` as `2026-12-04`, East Africa Time; last 30 days when left out, one year at most): team `totals`, a row per day (`days`), Monday-to-Sunday `weeks`, and each telemarketer's calls, numbers reached, days with calls, interested, registered and deposited (`people`) |
+| `GET /leads/performance/:userId` | `telemarketing:report:read` | The same for one person, plus how their calls went (`outcomes`) |
 | `POST /leads/import` | `lead:create` | `{ leads: [{ phone, name? }], assignToUserId? }`, at most 5000 rows. Returns `{ added, duplicates, invalid }` |
 | `POST /leads/assign` | `lead:assign` | `{ leadIds, userId }` or `{ takeUnassigned, userId }`. `userId: null` moves numbers back to the pool |
 | `GET /leads/:id` | `lead:read` | One number with its call reports and hand-overs |

@@ -1,13 +1,14 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   GoneException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Prisma } from '@prisma/client';
+import { InvitationPurpose, Prisma } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { hashToken, randomOpaqueToken } from '@/common/utils/crypto';
 import { AuditService } from '@/modules/audit/audit.service';
@@ -35,6 +36,9 @@ export interface PendingInvitation {
   token: string;
   expiresAt: Date;
 }
+
+/** How long a password reset link works. It is short: the link is a key. */
+const RESET_TTL_MINUTES = 60;
 
 export type InvitationOutcome =
   /** The email was handed to the mail provider. */
@@ -256,14 +260,20 @@ export class InvitationsService {
       firstName: invitation.user.firstName,
       organizationName: invitation.organization.name,
       expiresAt: invitation.expiresAt,
+      purpose: invitation.purpose,
     };
   }
 
-  /** Sets the password and turns the invited account into a working login. */
+  /**
+   * Sets the password. For an invitation this turns the invited account into
+   * a working login; for a reset link it replaces the forgotten password and
+   * signs the person out everywhere.
+   */
   async accept(token: string, password: string) {
     const invitation = await this.findUsable(token);
     const passwordHash = await argon2.hash(password);
     const { userId, organizationId } = invitation;
+    const isReset = invitation.purpose === InvitationPurpose.PASSWORD_RESET;
 
     await this.prisma.$transaction(async (tx) => {
       // Guards against the same link being submitted twice at once.
@@ -277,16 +287,29 @@ export class InvitationsService {
         where: { id: userId },
         data: {
           passwordHash,
-          status: 'ACTIVE',
+          // A reset never changes whether the account is allowed to sign in.
+          ...(isReset ? {} : { status: 'ACTIVE' }),
           mustChangePassword: false,
           failedLoginAttempts: 0,
           lockedUntil: null,
         },
       });
-      await tx.organizationUser.updateMany({
-        where: { userId, status: 'INVITED' },
-        data: { status: 'ACTIVE' },
-      });
+      if (isReset) {
+        // Whoever knew the old password is signed out on every device.
+        await tx.session.updateMany({
+          where: { userId, status: 'ACTIVE' },
+          data: { status: 'REVOKED', revokedAt: new Date() },
+        });
+        await tx.refreshToken.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      } else {
+        await tx.organizationUser.updateMany({
+          where: { userId, status: 'INVITED' },
+          data: { status: 'ACTIVE' },
+        });
+      }
       // Any other outstanding links for this person stop working.
       await tx.userInvitation.deleteMany({
         where: { userId, acceptedAt: null },
@@ -295,7 +318,7 @@ export class InvitationsService {
         {
           organizationId,
           actorId: userId,
-          action: 'user.invitation_accepted',
+          action: isReset ? 'user.password_reset' : 'user.invitation_accepted',
           category: 'user',
           targetType: 'user',
           targetId: userId,
@@ -304,7 +327,110 @@ export class InvitationsService {
       );
     });
 
-    return { message: 'Password created. You can now sign in.' };
+    return {
+      message: isReset
+        ? 'Password changed. You can now sign in.'
+        : 'Password created. You can now sign in.',
+    };
+  }
+
+  /**
+   * Emails a person a link to choose a new password, for when they forgot
+   * theirs. Their current password keeps working until they use the link.
+   */
+  async sendPasswordReset(
+    organizationId: string,
+    userId: string,
+    actor: AuthUser,
+  ): Promise<{ outcome: 'sent' | 'failed'; sentTo: string; expiresInMinutes: number }> {
+    if (
+      !actor.roles.includes('SUPER_ADMIN') &&
+      actor.organizationId !== organizationId
+    ) {
+      throw new ForbiddenException({
+        code: 'ORGANIZATION_ACCESS_DENIED',
+        message: 'Cannot manage a different organization',
+      });
+    }
+
+    const membership = await this.prisma.organizationUser.findFirst({
+      where: { organizationId, userId },
+      include: {
+        user: {
+          select: { id: true, email: true, firstName: true, status: true },
+        },
+      },
+    });
+    if (!membership) throw new NotFoundException('User not found');
+    const user = membership.user;
+    if (user.status === 'INVITED') {
+      throw new BadRequestException({
+        code: 'NO_PASSWORD_YET',
+        message:
+          'This person has not created a password yet. Resend their invitation instead.',
+      });
+    }
+    if (user.status !== 'ACTIVE') {
+      throw new BadRequestException({
+        code: 'USER_NOT_ACTIVE',
+        message: 'This account is not active, so its password cannot be reset.',
+      });
+    }
+
+    const link = await this.prisma.$transaction(async (tx) => {
+      const issued = await this.issue(
+        tx,
+        organizationId,
+        user,
+        actor,
+        InvitationPurpose.PASSWORD_RESET,
+      );
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: actor.userId,
+          action: 'user.password_reset_sent',
+          category: 'user',
+          targetType: 'user',
+          targetId: user.id,
+          correlationId: actor.requestId,
+        },
+        tx,
+      );
+      return issued;
+    });
+
+    const url = `${this.frontendUrl}/reset-password?token=${encodeURIComponent(
+      link.token,
+    )}`;
+    let outcome: 'sent' | 'failed' = 'sent';
+    try {
+      await this.mail.send({
+        to: link.email,
+        subject: `Reset your ${link.organizationName} password`,
+        body: [
+          `Hello ${link.firstName},`,
+          '',
+          `An administrator at ${link.organizationName} sent you this link to choose a new password:`,
+          '',
+          url,
+          '',
+          `The link works once and is valid for ${RESET_TTL_MINUTES} minutes.`,
+          'Your current password keeps working until you use it.',
+          'If you did not ask for this, you can ignore this email.',
+        ].join('\n'),
+      });
+    } catch {
+      // The link is a credential, so it is never written to the log.
+      this.logger.warn('Password reset email could not be sent');
+      outcome = 'failed';
+    }
+
+    return {
+      outcome,
+      sentTo: maskEmail(link.email),
+      expiresInMinutes: RESET_TTL_MINUTES,
+    };
   }
 
   /** Creates the invitation row; earlier unused links for the user are removed. */
@@ -313,9 +439,14 @@ export class InvitationsService {
     organizationId: string,
     user: { id: string; email: string; firstName: string },
     invitedBy: AuthUser,
+    purpose: InvitationPurpose = InvitationPurpose.INVITE,
   ): Promise<PendingInvitation> {
     const token = randomOpaqueToken();
-    const expiresAt = new Date(Date.now() + this.ttlHours * 3_600_000);
+    const lifetimeMs =
+      purpose === InvitationPurpose.PASSWORD_RESET
+        ? RESET_TTL_MINUTES * 60_000
+        : this.ttlHours * 3_600_000;
+    const expiresAt = new Date(Date.now() + lifetimeMs);
 
     await tx.userInvitation.deleteMany({
       where: { userId: user.id, acceptedAt: null },
@@ -327,6 +458,7 @@ export class InvitationsService {
         tokenHash: hashToken(token),
         expiresAt,
         invitedById: invitedBy.userId,
+        purpose,
       },
     });
     const organization = await tx.organization.findUniqueOrThrow({
@@ -351,10 +483,16 @@ export class InvitationsService {
         organization: { select: { name: true } },
       },
     });
+    // An invitation is for someone who has no password yet; a reset link is
+    // for a working login. A suspended or disabled account can use neither.
+    const expectedStatus =
+      invitation?.purpose === InvitationPurpose.PASSWORD_RESET
+        ? 'ACTIVE'
+        : 'INVITED';
     if (
       !invitation ||
       invitation.acceptedAt ||
-      invitation.user.status !== 'INVITED'
+      invitation.user.status !== expectedStatus
     ) {
       throw invalid();
     }
@@ -362,7 +500,7 @@ export class InvitationsService {
       throw new GoneException({
         code: 'INVITATION_EXPIRED',
         message:
-          'This invitation has expired. Ask your administrator to send a new one.',
+          'This link has expired. Ask your administrator to send a new one.',
       });
     }
     return invitation;
@@ -372,6 +510,13 @@ export class InvitationsService {
 function invalid() {
   return new NotFoundException({
     code: 'INVITATION_INVALID',
-    message: 'This invitation link is not valid or has already been used.',
+    message: 'This link is not valid or has already been used.',
   });
+}
+
+/** j***@example.com, so a response never repeats the whole address. */
+function maskEmail(email: string): string {
+  const [name, domain] = email.split('@');
+  if (!domain) return '***';
+  return `${name.slice(0, 1)}***@${domain}`;
 }

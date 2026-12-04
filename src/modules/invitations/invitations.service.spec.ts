@@ -276,3 +276,142 @@ describe('InvitationsService.accept', () => {
     expect(tx.user.update).not.toHaveBeenCalled();
   });
 });
+
+describe('InvitationsService password reset', () => {
+  const actor = {
+    userId: 'admin-1',
+    organizationId: 'org-1',
+    roles: ['SUPER_ADMIN'],
+    permissions: ['user:update'],
+    requestId: 'req-1',
+  } as never;
+
+  function withMember(status: string) {
+    const made = createService();
+    Object.assign(made.prisma, {
+      organizationUser: {
+        findFirst: jest.fn().mockResolvedValue({
+          user: { id: 'user-1', email: 'jane@example.com', firstName: 'Jane', status },
+        }),
+      },
+    });
+    return made;
+  }
+
+  it('emails a one-hour reset link and stores only its hash', async () => {
+    const { service, tx, mail, audit } = withMember('ACTIVE');
+
+    const result = await service.sendPasswordReset('org-1', 'user-1', actor);
+
+    const stored = tx.userInvitation.create.mock.calls[0][0].data;
+    expect(stored.purpose).toBe('PASSWORD_RESET');
+    const minutes = (stored.expiresAt.getTime() - Date.now()) / 60_000;
+    expect(minutes).toBeGreaterThan(58);
+    expect(minutes).toBeLessThanOrEqual(60);
+
+    const body = mail.send.mock.calls[0][0].body as string;
+    const token = /reset-password\?token=([^\s]+)/.exec(body)?.[1] ?? '';
+    expect(token.length).toBeGreaterThan(20);
+    expect(stored.tokenHash).not.toContain(decodeURIComponent(token));
+    expect(result).toEqual({
+      outcome: 'sent',
+      sentTo: 'j***@example.com',
+      expiresInMinutes: 60,
+    });
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'user.password_reset_sent' }),
+      tx,
+    );
+  });
+
+  it('refuses someone who has not created a password yet', async () => {
+    const { service, mail } = withMember('INVITED');
+
+    await expect(
+      service.sendPasswordReset('org-1', 'user-1', actor),
+    ).rejects.toMatchObject({ response: { code: 'NO_PASSWORD_YET' } });
+    expect(mail.send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an account that is not active', async () => {
+    const { service } = withMember('SUSPENDED');
+
+    await expect(
+      service.sendPasswordReset('org-1', 'user-1', actor),
+    ).rejects.toMatchObject({ response: { code: 'USER_NOT_ACTIVE' } });
+  });
+
+  it('does not let an admin of another organization send one', async () => {
+    const { service } = withMember('ACTIVE');
+
+    await expect(
+      service.sendPasswordReset('org-2', 'user-1', {
+        userId: 'admin-2',
+        organizationId: 'org-1',
+        roles: ['FINANCE'],
+        permissions: ['user:update'],
+        requestId: 'req-2',
+      } as never),
+    ).rejects.toMatchObject({ response: { code: 'ORGANIZATION_ACCESS_DENIED' } });
+  });
+
+  it('changes the password, keeps the status and signs the person out everywhere', async () => {
+    const { service, prisma, tx, audit } = createService();
+    Object.assign(tx, {
+      session: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    });
+    prisma.userInvitation.findUnique.mockResolvedValue(
+      storedInvitation({
+        purpose: 'PASSWORD_RESET',
+        user: { email: 'jane@example.com', firstName: 'Jane', status: 'ACTIVE' },
+      }),
+    );
+
+    const result = await service.accept('t'.repeat(40), 'a-new-long-password');
+
+    const data = tx.user.update.mock.calls[0][0].data;
+    expect(data.passwordHash).toMatch(/^\$argon2/);
+    expect(data).not.toHaveProperty('status');
+    expect(data).toMatchObject({ failedLoginAttempts: 0, lockedUntil: null });
+    const sessions = (tx as never as { session: { updateMany: jest.Mock } }).session;
+    expect(sessions.updateMany).toHaveBeenCalledWith({
+      where: { userId: 'user-1', status: 'ACTIVE' },
+      data: expect.objectContaining({ status: 'REVOKED' }),
+    });
+    expect(tx.organizationUser.updateMany).not.toHaveBeenCalled();
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'user.password_reset' }),
+      tx,
+    );
+    expect(result.message).toMatch(/Password changed/);
+  });
+
+  it('rejects a reset link once the account is no longer active', async () => {
+    const { service, prisma } = createService();
+    prisma.userInvitation.findUnique.mockResolvedValue(
+      storedInvitation({
+        purpose: 'PASSWORD_RESET',
+        user: { email: 'jane@example.com', firstName: 'Jane', status: 'SUSPENDED' },
+      }),
+    );
+
+    await expect(
+      service.accept('t'.repeat(40), 'a-new-long-password'),
+    ).rejects.toMatchObject({ response: { code: 'INVITATION_INVALID' } });
+  });
+
+  it('rejects an invitation link for an account that already works', async () => {
+    const { service, prisma } = createService();
+    prisma.userInvitation.findUnique.mockResolvedValue(
+      storedInvitation({
+        purpose: 'INVITE',
+        user: { email: 'jane@example.com', firstName: 'Jane', status: 'ACTIVE' },
+      }),
+    );
+
+    await expect(
+      service.accept('t'.repeat(40), 'a-new-long-password'),
+    ).rejects.toMatchObject({ response: { code: 'INVITATION_INVALID' } });
+  });
+});

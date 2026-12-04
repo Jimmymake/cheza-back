@@ -20,7 +20,9 @@ import {
   LeadQueryDto,
   LeadSummaryQueryDto,
   LogCallDto,
+  PerformanceQueryDto,
 } from './dto/lead.dto';
+import { LeadPerformanceService } from './lead-performance.service';
 import { LeadTrackingService } from './lead-tracking.service';
 import { LeadsService } from './leads.service';
 
@@ -35,6 +37,7 @@ export class LeadsController {
   constructor(
     private readonly leads: LeadsService,
     private readonly tracking: LeadTrackingService,
+    private readonly performance: LeadPerformanceService,
   ) {}
 
   @Get()
@@ -60,6 +63,27 @@ export class LeadsController {
   @RequirePermissions('lead:read:all')
   team(@CurrentUser() user: AuthUser) {
     return this.leads.team(user);
+  }
+
+  /** What the team did over a period, per person and per day. */
+  @Get('performance')
+  @RequirePermissions('telemarketing:report:read')
+  teamPerformance(
+    @Query() query: PerformanceQueryDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.performance.team(query, user);
+  }
+
+  /** One person's calls, registrations and deposits over a period. */
+  @Get('performance/:userId')
+  @RequirePermissions('telemarketing:report:read')
+  personPerformance(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Query() query: PerformanceQueryDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.performance.person(userId, query, user);
   }
 
   /** Whether ChezaScore tracking is set up, and when it last ran. */
@@ -93,7 +117,10 @@ export class LeadsController {
 
   @Get(':id')
   @RequirePermissions('lead:read')
-  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+  findOne(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
     return this.leads.findOne(id, user);
   }
 
@@ -109,7 +136,10 @@ export class LeadsController {
 
   @Delete(':id')
   @RequirePermissions('lead:delete')
-  remove(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+  remove(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
     return this.leads.remove(id, user);
   }
 }

@@ -10,6 +10,7 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -140,4 +141,17 @@ export class LeadSummaryQueryDto {
   @IsString()
   @MaxLength(40)
   assignedTo?: string;
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A period of whole days, East Africa Time. Left out, it is the last 30 days. */
+export class PerformanceQueryDto {
+  @IsOptional()
+  @Matches(DAY, { message: 'from must look like 2026-12-04' })
+  from?: string;
+
+  @IsOptional()
+  @Matches(DAY, { message: 'to must look like 2026-12-04' })
+  to?: string;
 }

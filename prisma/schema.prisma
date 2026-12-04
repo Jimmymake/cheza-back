@@ -303,12 +303,19 @@ model UserInvitation {
   expiresAt      DateTime     @map("expires_at")
   acceptedAt     DateTime?    @map("accepted_at")
   invitedById    String       @map("invited_by") @db.Uuid
+  /// INVITE creates the first password; PASSWORD_RESET replaces a forgotten one.
+  purpose        InvitationPurpose @default(INVITE)
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt      DateTime     @default(now()) @map("created_at")
 
   @@index([userId])
   @@map("user_invitations")
+}
+
+enum InvitationPurpose {
+  INVITE
+  PASSWORD_RESET
 }
 
 model Designation {

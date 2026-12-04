@@ -240,21 +240,13 @@ Verification job:
 
 ## Visibility rules
 
-Visibility follows **permissions**, not role names (`PERMISSION_CATEGORIES` in `src/modules/audit/audit.service.ts`). Everyone with `audit:read` sees their own entries; each permission below adds an area, within the active organization only.
-
-| Permission | Areas it opens |
+| Who | Sees |
 |---|---|
-| `salary:read` / `payroll:read` / `finance:report:read` | `salary.*` / `payroll.*` / `finance.*` |
-| `lead:read:all` / `call:read:all` | `lead.*` / `call.*` for the whole team |
-| `campaign:manage` | `campaign.*` |
-| `ticket:read:all` | `ticket.*`, `ticket_comment.*` |
-| `device:read` / `asset:read` / `security:event:read` / `tech:report:read` | `device.*` / `asset.*` / `security.*` / `tech.*` |
-| `auth:report:read` | `auth.*` (everyone's sign-ins) |
-| `employee:read:all` / `department:read` / `designation:read` | `employee.*` / `department.*` / `designation.*` |
-| `user:read` | `user.*`, `role.*`, `permission.*` |
-| `audit:read:all` | Everything in the active organization |
+| Anyone with `audit:read` | Only the entries for what they did themselves, in the active organization |
+| Anyone also given `audit:read:all` | Every entry in the active organization |
+| Global `SUPER_ADMIN` | All organizations and all entries |
 
-Plain `lead:read`, `call:read` and `ticket:read` open nothing: a telemarketer sees only their own entries, never another telemarketer's. Global `SUPER_ADMIN` sees all organizations and all areas; nobody else can see another organization's log.
+No role sees other people's entries by default. A Super Admin gives `audit:read:all` ("View all audit logs") to a role or to one person on the Users & roles page. Nobody but a Super Admin can see another organization's log, and a limited person cannot widen their view with the `actorId` filter.
 
 `GET /audit-logs` also takes `hideRoutine=true` to leave out session renewals (`auth.refreshed`), and each entry carries `actor` (`firstName`, `lastName`, `email`).
 
