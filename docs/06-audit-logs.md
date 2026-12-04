@@ -240,16 +240,23 @@ Verification job:
 
 ## Visibility rules
 
-| Role | Visibility |
-|---|---|
-| Global `SUPER_ADMIN` | All organizations and all categories |
-| `FINANCE` | Active organization only: `finance.*`, `salary.*`, `payroll.*`, own `auth.*` |
-| `TELEMARKETER` | Active organization only: their own entries, never another telemarketer's |
-| `TELEMARKETER_LEAD` | Active organization only: `lead.*`, `call.*`, `campaign.*` for the whole team, own `auth.*` |
-| `SUPPORT` | Active organization only: `ticket.*`, `ticket_comment.*`, own `auth.*` |
-| `TECH` | Active organization only: `device.*`, `asset.*`, `security.*`, own `auth.*` |
+Visibility follows **permissions**, not role names (`PERMISSION_CATEGORIES` in `src/modules/audit/audit.service.ts`). Everyone with `audit:read` sees their own entries; each permission below adds an area, within the active organization only.
 
-A scoped user cannot see another organization's logs or categories outside their scope. Full cross-organization visibility is limited to global `SUPER_ADMIN`.
+| Permission | Areas it opens |
+|---|---|
+| `salary:read` / `payroll:read` / `finance:report:read` | `salary.*` / `payroll.*` / `finance.*` |
+| `lead:read:all` / `call:read:all` | `lead.*` / `call.*` for the whole team |
+| `campaign:manage` | `campaign.*` |
+| `ticket:read:all` | `ticket.*`, `ticket_comment.*` |
+| `device:read` / `asset:read` / `security:event:read` / `tech:report:read` | `device.*` / `asset.*` / `security.*` / `tech.*` |
+| `auth:report:read` | `auth.*` (everyone's sign-ins) |
+| `employee:read:all` / `department:read` / `designation:read` | `employee.*` / `department.*` / `designation.*` |
+| `user:read` | `user.*`, `role.*`, `permission.*` |
+| `audit:read:all` | Everything in the active organization |
+
+Plain `lead:read`, `call:read` and `ticket:read` open nothing: a telemarketer sees only their own entries, never another telemarketer's. Global `SUPER_ADMIN` sees all organizations and all areas; nobody else can see another organization's log.
+
+`GET /audit-logs` also takes `hideRoutine=true` to leave out session renewals (`auth.refreshed`), and each entry carries `actor` (`firstName`, `lastName`, `email`).
 
 ## Endpoints
 

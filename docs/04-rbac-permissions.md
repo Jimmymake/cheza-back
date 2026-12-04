@@ -291,3 +291,9 @@ Seeding must be idempotent.
 | `device:read` | yes | no | no | no | yes |
 | `audit:read` | yes | scoped | scoped | scoped | scoped |
 | `permission:grant` | yes | no | no | no | no |
+
+## Everything is assigned by a Super Admin
+
+- A new login starts with **no role and no permissions**. The automatic role by department or designation is switched off (`DEPARTMENT_ROLES` / `DESIGNATION_ROLES` in `src/modules/employees/default-departments.ts` are empty). Until a Super Admin gives the person a role or permissions on the Users & roles page, they can sign in but see only a "waiting for access" message.
+- Every menu item and Overview card in the web app is tied to a permission. Four permissions exist only for that: `branch:read`, `shift:read`, `holiday:read` and `call_script:read`.
+- The role lists in `prisma/seed.ts` are a starting point only. The seed fills in a role that has no permissions yet and otherwise leaves it alone, so what a Super Admin changed is kept. Super Admin always gets the full catalog.

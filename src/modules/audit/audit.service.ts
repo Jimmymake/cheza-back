@@ -35,17 +35,39 @@ export interface AuditQuery {
   targetId?: string;
   from?: Date;
   to?: Date;
+  hideRoutine?: boolean;
   page?: number;
   limit?: number;
 }
 
-const ROLE_CATEGORIES: Record<string, string[]> = {
-  FINANCE: ['finance', 'salary', 'payroll'],
-  // A telemarketer is not listed: they see only their own entries, never
-  // what other telemarketers did. The lead oversees the whole team.
-  TELEMARKETER_LEAD: ['lead', 'call', 'campaign'],
-  SUPPORT: ['ticket', 'ticket_comment'],
-  TECH: ['device', 'asset', 'security', 'tech', 'auth'],
+/** Written on every session renewal; they drown out everything else. */
+const ROUTINE_ACTIONS = ['auth.refreshed'];
+
+/**
+ * Which audit areas a permission opens. Someone who is not a Super Admin sees
+ * their own entries plus every area one of their permissions unlocks.
+ *
+ * Leads and calls need the `:all` permission on purpose: a telemarketer with
+ * plain `lead:read` must never see what other telemarketers did.
+ */
+const PERMISSION_CATEGORIES: Record<string, string[]> = {
+  'salary:read': ['salary'],
+  'payroll:read': ['payroll'],
+  'finance:report:read': ['finance'],
+  'lead:read:all': ['lead'],
+  'call:read:all': ['call'],
+  'campaign:manage': ['campaign'],
+  // Like leads: plain `ticket:read` shows a person only their own tickets.
+  'ticket:read:all': ['ticket', 'ticket_comment'],
+  'device:read': ['device'],
+  'asset:read': ['asset'],
+  'security:event:read': ['security'],
+  'tech:report:read': ['tech'],
+  'auth:report:read': ['auth'],
+  'employee:read:all': ['employee'],
+  'department:read': ['department'],
+  'designation:read': ['designation'],
+  'user:read': ['user', 'role', 'permission'],
 };
 
 @Injectable()
@@ -128,20 +150,30 @@ export class AuditService {
       }
     } else {
       where.organizationId = user.organizationId;
-      const categories = new Set<string>();
-      for (const role of user.roles) {
-        for (const category of ROLE_CATEGORIES[role] ?? []) {
-          categories.add(category);
+      // `audit:read:all` opens the whole organization's log.
+      if (!user.permissions.includes('audit:read:all')) {
+        const categories = new Set<string>();
+        for (const permission of user.permissions) {
+          for (const category of PERMISSION_CATEGORIES[permission] ?? []) {
+            categories.add(category);
+          }
         }
+        where.OR = [
+          { category: { in: [...categories] } },
+          { actorId: user.userId },
+        ];
       }
-      where.OR = [
-        { category: { in: [...categories] } },
-        { actorId: user.userId },
-      ];
     }
 
     if (query.actorId) where.actorId = query.actorId;
-    if (query.action) where.action = { contains: query.action, mode: 'insensitive' };
+    if (query.action || query.hideRoutine) {
+      where.action = {
+        ...(query.action
+          ? { contains: query.action, mode: 'insensitive' as const }
+          : {}),
+        ...(query.hideRoutine ? { notIn: ROUTINE_ACTIONS } : {}),
+      };
+    }
     if (query.category) where.category = query.category;
     if (query.targetType) where.targetType = query.targetType;
     if (query.targetId) where.targetId = query.targetId;
@@ -158,9 +190,13 @@ export class AuditService {
     const [items, total] = await Promise.all([
       this.prisma.auditLog.findMany({
         where,
-        orderBy: { occurredAt: 'desc' },
+        orderBy: [{ occurredAt: 'desc' }, { id: 'desc' }],
         skip: (page - 1) * limit,
         take: limit,
+        // Who did it, by name: the row itself only keeps the user id.
+        include: {
+          actor: { select: { firstName: true, lastName: true, email: true } },
+        },
       }),
       this.prisma.auditLog.count({ where }),
     ]);

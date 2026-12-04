@@ -20,6 +20,7 @@ export class AuditController {
         ...query,
         from: query.fromDate,
         to: query.toDate,
+        hideRoutine: query.hideRoutine === 'true',
       },
       user,
     );

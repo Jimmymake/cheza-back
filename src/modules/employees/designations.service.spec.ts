@@ -149,7 +149,7 @@ describe('DesignationsService', () => {
     });
   });
 
-  it('gives holders the role of the department they are moved to', async () => {
+  it('gives holders no role when they are moved: Super Admin assigns roles', async () => {
     const { service, prisma, tx, rbac } = createService();
     prisma.designation.findFirst.mockResolvedValueOnce(row({ name: 'Telemarketer' }));
     tx.designation.update.mockResolvedValue(
@@ -161,17 +161,8 @@ describe('DesignationsService', () => {
 
     await service.update('des-1', { departmentId: 'dep-1' }, user);
 
-    expect(tx.role.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { name: 'TELEMARKETER' } }),
-    );
-    expect(tx.userRole.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        organizationId: 'org-1',
-        userId: 'user-7',
-        roleId: 'role-1',
-      }),
-    });
-    expect(rbac.invalidate).toHaveBeenCalledWith('user-7', 'org-1');
+    expect(tx.userRole.create).not.toHaveBeenCalled();
+    expect(rbac.invalidate).not.toHaveBeenCalled();
   });
 
   it('rejects a department from another organization', async () => {

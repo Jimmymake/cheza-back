@@ -70,7 +70,6 @@ export class AnalyticsService {
 
     // A statistic is only for people who may open the page behind it, so
     // roles without the employee directory do not get its counts either.
-    // Branches have no permission of their own yet and follow departments.
     const can = (permission: string) =>
       user.roles.includes('SUPER_ADMIN') ||
       user.permissions.includes(permission);
@@ -112,7 +111,7 @@ export class AnalyticsService {
         generatedAt: new Date().toISOString(),
         period,
         stats: {
-          ...(can('department:read')
+          ...(can('branch:read')
             ? { branches: { value: 0, previous: 0 } }
             : {}),
           shifts: { value: 0, previous: 0 },

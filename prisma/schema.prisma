@@ -93,6 +93,7 @@ model Organization {
   payrollRuns        PayrollRun[]
   payrollItems       PayrollItem[]
   leads              Lead[]
+  tickets            Ticket[]
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @updatedAt @map("updated_at")
 
@@ -149,6 +150,9 @@ model User {
   leadAssignmentsFrom  LeadAssignment[]   @relation("LeadAssignmentFrom")
   leadAssignmentsTo    LeadAssignment[]   @relation("LeadAssignmentTo")
   leadAssignmentsMade  LeadAssignment[]   @relation("LeadAssignmentBy")
+  ticketsRaised        Ticket[]           @relation("TicketCreatedBy")
+  ticketsAssigned      Ticket[]           @relation("TicketAssignedTo")
+  ticketComments       TicketComment[]    @relation("TicketCommentAuthor")
   createdAt            DateTime           @default(now()) @map("created_at")
   updatedAt            DateTime           @updatedAt @map("updated_at")
   deletedAt            DateTime?          @map("deleted_at")
@@ -594,4 +598,77 @@ model LeadAssignment {
 
   @@index([leadId, createdAt])
   @@map("lead_assignments")
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TicketCategory {
+  DEPOSIT
+  WITHDRAWAL
+  ACCOUNT
+  BONUS
+  BET
+  OTHER
+}
+
+// A problem a ChezaScore player reported. Support staff or a telemarketer
+// raise it with the player's phone number; Support works it until it is
+// resolved and closed.
+model Ticket {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @map("organization_id") @db.Uuid
+  /// Counts up per organization and is shown as TKT-0001.
+  sequence       Int
+  /// Digits only, with country code: 254712345678.
+  playerPhone    String          @map("player_phone")
+  playerName     String?         @map("player_name")
+  category       TicketCategory  @default(OTHER)
+  priority       TicketPriority  @default(NORMAL)
+  status         TicketStatus    @default(OPEN)
+  subject        String
+  description    String
+  /// How it was solved; required to mark a ticket resolved.
+  resolution     String?
+  createdById    String          @map("created_by") @db.Uuid
+  assignedToId   String?         @map("assigned_to_id") @db.Uuid
+  resolvedAt     DateTime?       @map("resolved_at")
+  closedAt       DateTime?       @map("closed_at")
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy      User            @relation("TicketCreatedBy", fields: [createdById], references: [id])
+  assignedTo     User?           @relation("TicketAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+  comments       TicketComment[]
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  @@unique([organizationId, sequence])
+  @@index([organizationId, status])
+  @@index([organizationId, assignedToId])
+  @@index([organizationId, createdById])
+  @@index([organizationId, playerPhone])
+  @@map("tickets")
+}
+
+model TicketComment {
+  id        String   @id @default(uuid()) @db.Uuid
+  ticketId  String   @map("ticket_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  body      String
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  author    User     @relation("TicketCommentAuthor", fields: [authorId], references: [id])
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([ticketId, createdAt])
+  @@map("ticket_comments")
 }

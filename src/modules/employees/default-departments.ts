@@ -43,19 +43,15 @@ export const DEFAULT_DESIGNATIONS: ReadonlyArray<{
 
 /**
  * The role a new employee's login starts with, taken from where they work.
- * A designation listed here wins over the department. Anyone who fits neither
- * gets no role and can do nothing until Super Admin assigns one.
+ *
+ * Both lists are empty on purpose: a new login gets no role and no
+ * permissions, and sees nothing until a Super Admin gives it a role or
+ * permissions on the Users & roles page. Add an entry here (lower-case name
+ * -> role) to bring back an automatic role for a department or designation.
  */
-const DEPARTMENT_ROLES: Record<string, string> = {
-  finance: 'FINANCE',
-  support: 'SUPPORT',
-  tech: 'TECH',
-  telemarketers: 'TELEMARKETER',
-};
+const DEPARTMENT_ROLES: Record<string, string> = {};
 
-const DESIGNATION_ROLES: Record<string, string> = {
-  'lead telemarketer': 'TELEMARKETER_LEAD',
-};
+const DESIGNATION_ROLES: Record<string, string> = {};
 
 export function defaultRoleFor(
   departmentName?: string | null,

@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { IsDateString, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsDateString, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
 
 export class AuditQueryDto {
   @IsOptional()
@@ -33,6 +33,11 @@ export class AuditQueryDto {
   @IsOptional()
   @IsDateString()
   to?: string;
+
+  /** `true` leaves out the routine session renewals (`auth.refreshed`). */
+  @IsOptional()
+  @IsIn(['true', 'false'])
+  hideRoutine?: string;
 
   @IsOptional()
   @Type(() => Number)

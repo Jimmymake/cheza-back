@@ -4,6 +4,6 @@ export class RolePermissionDto {
   /** A permission key such as `lead:read`. */
   @IsString()
   @MaxLength(100)
-  @Matches(/^[a-z]+(:[a-z]+)+$/)
+  @Matches(/^[a-z_]+(:[a-z_]+)+$/)
   permissionKey!: string;
 }

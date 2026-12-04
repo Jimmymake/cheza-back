@@ -38,6 +38,7 @@ describe('AnalyticsService.overview', () => {
           'employee:read',
           'department:read',
           'designation:read',
+          'branch:read',
         ],
       }),
       'month',

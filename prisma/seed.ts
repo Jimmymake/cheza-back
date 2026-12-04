@@ -24,6 +24,9 @@ const permissionCatalog: Array<[string, string]> = [
   ['employee:delete', 'Delete employees'],
   ['employee:export', 'Export employees'],
   ['department:read', 'View departments'],
+  ['branch:read', 'View branches'],
+  ['shift:read', 'View shifts'],
+  ['holiday:read', 'View holidays'],
   ['designation:read', 'View designations'],
   ['designation:manage', 'Manage designations'],
   ['employee_document:read', 'View employee documents'],
@@ -56,9 +59,11 @@ const permissionCatalog: Array<[string, string]> = [
   ['call:read:all', 'View every telemarketer\'s calls'],
   ['campaign:read', 'View campaigns'],
   ['campaign:manage', 'Manage campaigns'],
+  ['call_script:read', 'View the call script'],
   ['telemarketing:report:read', 'View telemarketing reports'],
   ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],
+  ['ticket:read:all', 'View every ticket, not only your own'],
   ['ticket:create', 'Create tickets'],
   ['ticket:update', 'Update tickets'],
   ['ticket:assign', 'Assign tickets'],
@@ -127,7 +132,12 @@ const rolePermissions: Record<string, string[]> = {
     'call:read',
     'call:create',
     'campaign:read',
+    'call_script:read',
     'player:read',
+    // Raise a ticket for a player and follow it; they see only their own.
+    'ticket:read',
+    'ticket:create',
+    'ticket_comment:create',
   ],
   // The Lead Telemarketer is the telemarketers' admin: everything a
   // telemarketer can do, plus seeing the whole team's work, handing out and
@@ -147,11 +157,17 @@ const rolePermissions: Record<string, string[]> = {
     'campaign:read',
     'campaign:manage',
     'telemarketing:report:read',
+    'call_script:read',
     'player:read',
+    // Raise a ticket for a player and follow it; they see only their own.
+    'ticket:read',
+    'ticket:create',
+    'ticket_comment:create',
   ],
   SUPPORT: [
     ...sharedOrgPermissions,
     'ticket:read',
+    'ticket:read:all',
     'ticket:create',
     'ticket:update',
     'ticket:assign',
@@ -205,6 +221,12 @@ async function main() {
   for (const [roleName, keys] of Object.entries(rolePermissions)) {
     const roleId = roleMap.get(roleName);
     if (!roleId) continue;
+
+    // These lists are only a starting point. Once a role has permissions, a
+    // Super Admin manages them on the Users & roles page, and seeding again
+    // must not undo that. Super Admin itself always gets the full catalog.
+    const alreadySet = await prisma.rolePermission.count({ where: { roleId } });
+    if (alreadySet > 0 && roleName !== 'SUPER_ADMIN') continue;
 
     await prisma.rolePermission.deleteMany({ where: { roleId } });
     await prisma.rolePermission.createMany({

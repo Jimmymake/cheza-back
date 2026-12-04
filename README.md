@@ -52,6 +52,7 @@ Every request has an active organization from the JWT. All database queries, cac
 12. [Finance](docs/12-finance.md)
 13. [ChezaScore platform](docs/13-platform.md)
 14. [Telemarketing](docs/14-telemarketing.md)
+15. [Tickets](docs/15-tickets.md)
 
 ## Planned repository structure
 
