@@ -124,6 +124,9 @@ const rolePermissions: Record<string, string[]> = {
     'finance:report:export',
     // The operations review: how the telemarketers are doing.
     'telemarketing:report:read',
+    // Sees every ticket, but resolving them is for Tech, Support and Super Admin.
+    'ticket:read',
+    'ticket:read:all',
   ],
   // A telemarketer works the numbers handed to them and reports each call.
   // Adding numbers is the Lead Telemarketer's job.
@@ -161,8 +164,9 @@ const rolePermissions: Record<string, string[]> = {
     'telemarketing:report:read',
     'call_script:read',
     'player:read',
-    // Raise a ticket for a player and follow it; they see only their own.
+    // Raises tickets and sees everyone's, to follow the team's issues.
     'ticket:read',
+    'ticket:read:all',
     'ticket:create',
     'ticket_comment:create',
   ],
@@ -186,6 +190,12 @@ const rolePermissions: Record<string, string[]> = {
     'tech:report:read',
     'security:event:read',
     'auth:report:read',
+    // Sees every ticket telemarketers and Support raise, and resolves them.
+    'ticket:read',
+    'ticket:read:all',
+    'ticket:update',
+    'ticket:close',
+    'ticket_comment:create',
   ],
 };
 

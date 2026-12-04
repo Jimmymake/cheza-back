@@ -14,7 +14,7 @@ A ticket is a problem a ChezaScore player reported: a deposit that did not show,
 | `ticket:close` | Close a ticket, and reopen a resolved or closed one. |
 | `ticket_comment:create` | Comment on a ticket the person can see. |
 
-Starting permissions (the seed; a Super Admin can change them on the Users & roles page): **Support** has all of them. **Telemarketers and Lead Telemarketers** have `ticket:read`, `ticket:create` and `ticket_comment:create`, so they raise a ticket for a player they are talking to and follow their own.
+Starting permissions (the seed; a Super Admin can change them on the Users & roles page): **Support** has all of them. **Telemarketers** have `ticket:read`, `ticket:create` and `ticket_comment:create`, so they raise a ticket for a player they are talking to and follow their own. **Lead Telemarketers** have the same plus `ticket:read:all`, so they see everyone's. **Tech** sees every ticket and resolves them (`ticket:read`, `ticket:read:all`, `ticket:update`, `ticket:close`, `ticket_comment:create`) but does not raise or assign. **Finance** only looks: `ticket:read` and `ticket:read:all`.
 
 ## Rules
 
