@@ -14,7 +14,13 @@ const lead: AuthUser = {
   ...telemarketer,
   userId: 'user-lead',
   roles: ['TELEMARKETER_LEAD'],
-  permissions: ['lead:read', 'lead:read:all', 'lead:create', 'lead:assign', 'call:create'],
+  permissions: [
+    'lead:read',
+    'lead:read:all',
+    'lead:create',
+    'lead:assign',
+    'call:create',
+  ],
 };
 
 function createService() {
@@ -36,7 +42,9 @@ function createService() {
       groupBy: jest.fn().mockResolvedValue([]),
     },
     user: { findMany: jest.fn().mockResolvedValue([]) },
-    $transaction: jest.fn(async (run: (client: typeof tx) => unknown) => run(tx)),
+    $transaction: jest.fn(async (run: (client: typeof tx) => unknown) =>
+      run(tx),
+    ),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const service = new LeadsService(prisma as never, audit as never);
@@ -60,7 +68,7 @@ describe('LeadsService', () => {
     );
   });
 
-  it('counts only a telemarketer\'s own numbers in their summary', async () => {
+  it("counts only a telemarketer's own numbers in their summary", async () => {
     const { service, prisma } = createService();
 
     const summary = await service.summary(telemarketer);
@@ -79,7 +87,9 @@ describe('LeadsService', () => {
       assignments: [{ id: 'move-1' }],
     });
 
-    expect((await service.findOne('lead-1', telemarketer)).assignments).toEqual([]);
+    expect((await service.findOne('lead-1', telemarketer)).assignments).toEqual(
+      [],
+    );
     expect((await service.findOne('lead-1', lead)).assignments).toHaveLength(1);
   });
 
@@ -154,7 +164,11 @@ describe('LeadsService', () => {
       registeredAt: null,
     });
 
-    await service.logCall('lead-1', { outcome: 'ALREADY_REGISTERED' }, telemarketer);
+    await service.logCall(
+      'lead-1',
+      { outcome: 'ALREADY_REGISTERED' },
+      telemarketer,
+    );
 
     expect(tx.lead.update.mock.calls[0][0].data).toMatchObject({
       alreadyRegistered: true,
@@ -162,9 +176,12 @@ describe('LeadsService', () => {
     });
   });
 
-  it('does not let the lead report a call on someone else\'s number', async () => {
+  it("does not let the lead report a call on someone else's number", async () => {
     const { service, prisma } = createService();
-    prisma.lead.findFirst.mockResolvedValue({ id: 'lead-1', assignedToId: 'user-tm' });
+    prisma.lead.findFirst.mockResolvedValue({
+      id: 'lead-1',
+      assignedToId: 'user-tm',
+    });
 
     await expect(
       service.logCall('lead-1', { outcome: 'INTERESTED' }, lead),
@@ -175,7 +192,11 @@ describe('LeadsService', () => {
     const { service, prisma } = createService();
     prisma.lead.findMany.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
 
-    const result = await service.firstIds({ assignedTo: 'unassigned' }, 140, lead);
+    const result = await service.firstIds(
+      { assignedTo: 'unassigned' },
+      140,
+      lead,
+    );
 
     expect(result.ids).toEqual(['a', 'b']);
     expect(prisma.lead.findMany).toHaveBeenCalledWith(
@@ -188,7 +209,10 @@ describe('LeadsService', () => {
 
   it('needs a date for a call back', async () => {
     const { service, prisma } = createService();
-    prisma.lead.findFirst.mockResolvedValue({ id: 'lead-1', assignedToId: 'user-tm' });
+    prisma.lead.findFirst.mockResolvedValue({
+      id: 'lead-1',
+      assignedToId: 'user-tm',
+    });
 
     await expect(
       service.logCall('lead-1', { outcome: 'CALL_BACK' }, telemarketer),
@@ -201,5 +225,27 @@ describe('LeadsService', () => {
     await expect(
       service.assign({ leadIds: ['lead-1'], userId: 'user-x' }, lead),
     ).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe('LeadsService team', () => {
+  it('leaves Lead Telemarketers out, even one who is also a telemarketer', async () => {
+    const { service, prisma } = createService();
+
+    await service.telemarketers('org-1');
+
+    expect(prisma.user.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          roles: {
+            some: { organizationId: 'org-1', role: { name: 'TELEMARKETER' } },
+            none: {
+              organizationId: 'org-1',
+              role: { name: 'TELEMARKETER_LEAD' },
+            },
+          },
+        }),
+      }),
+    );
   });
 });

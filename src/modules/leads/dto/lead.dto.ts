@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEnum,
   IsIn,
   IsInt,
@@ -154,4 +155,35 @@ export class PerformanceQueryDto {
   @IsOptional()
   @Matches(DAY, { message: 'to must look like 2026-12-04' })
   to?: string;
+}
+
+/** The daily hand-out of unassigned numbers to every telemarketer. */
+export class LeadScheduleDto {
+  @IsBoolean()
+  enabled!: boolean;
+
+  /** Numbers each telemarketer gets on a hand-out day. */
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  perPerson!: number;
+
+  /** East Africa Time, 24-hour: 08:00. */
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/, {
+    message: 'time must look like 08:00',
+  })
+  time!: string;
+
+  /** 1 is Monday, 7 is Sunday. */
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(7)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  @Max(7, { each: true })
+  days!: number[];
+
+  @IsIn(['ADD', 'TOP_UP'])
+  mode!: 'ADD' | 'TOP_UP';
 }

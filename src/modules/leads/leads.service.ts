@@ -18,8 +18,10 @@ import { normalizePhone } from './phone.util';
 
 /** Days after a call in which a registration or deposit counts for the caller. */
 export const TRACKING_WINDOW_DAYS = 30;
-const TELEMARKETING_ROLES = ['TELEMARKETER', 'TELEMARKETER_LEAD'];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const TELEMARKETER_ROLE = 'TELEMARKETER';
+const LEAD_ROLE = 'TELEMARKETER_LEAD';
+const UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // Callbacks that are due come first, then numbers nobody has rung.
 const LIST_ORDER: Prisma.LeadOrderByWithRelationInput[] = [
@@ -29,7 +31,9 @@ const LIST_ORDER: Prisma.LeadOrderByWithRelationInput[] = [
   { id: 'asc' },
 ];
 
-const person = { select: { id: true, firstName: true, lastName: true } } as const;
+const person = {
+  select: { id: true, firstName: true, lastName: true },
+} as const;
 
 /** The Lead Telemarketer and Super Admin see every number; a telemarketer only their own. */
 function seesAll(user: AuthUser): boolean {
@@ -61,8 +65,12 @@ export class LeadsService {
 
     if (seesAll(user) && query.assignedTo) {
       if (query.assignedTo === 'unassigned') where.assignedToId = null;
-      else if (UUID.test(query.assignedTo)) where.assignedToId = query.assignedTo;
-      else throw new BadRequestException('assignedTo must be a user id or "unassigned"');
+      else if (UUID.test(query.assignedTo))
+        where.assignedToId = query.assignedTo;
+      else
+        throw new BadRequestException(
+          'assignedTo must be a user id or "unassigned"',
+        );
     }
     if (query.stage === 'not_called') where.callCount = 0;
     if (query.stage === 'called') where.callCount = { gt: 0 };
@@ -141,18 +149,29 @@ export class LeadsService {
   async summary(user: AuthUser, assignedTo?: string) {
     const base = this.filter({ assignedTo }, user);
     const now = new Date();
-    const [total, unassigned, notCalled, called, callbacksDue, registered, deposited] =
-      await Promise.all([
-        this.prisma.lead.count({ where: base }),
-        seesAll(user)
-          ? this.prisma.lead.count({ where: { ...base, assignedToId: null } })
-          : Promise.resolve(0),
-        this.prisma.lead.count({ where: { ...base, callCount: 0 } }),
-        this.prisma.lead.count({ where: { ...base, callCount: { gt: 0 } } }),
-        this.prisma.lead.count({ where: { ...base, callbackAt: { lte: now } } }),
-        this.prisma.lead.count({ where: { ...base, registeredAt: { not: null } } }),
-        this.prisma.lead.count({ where: { ...base, depositedAt: { not: null } } }),
-      ]);
+    const [
+      total,
+      unassigned,
+      notCalled,
+      called,
+      callbacksDue,
+      registered,
+      deposited,
+    ] = await Promise.all([
+      this.prisma.lead.count({ where: base }),
+      seesAll(user)
+        ? this.prisma.lead.count({ where: { ...base, assignedToId: null } })
+        : Promise.resolve(0),
+      this.prisma.lead.count({ where: { ...base, callCount: 0 } }),
+      this.prisma.lead.count({ where: { ...base, callCount: { gt: 0 } } }),
+      this.prisma.lead.count({ where: { ...base, callbackAt: { lte: now } } }),
+      this.prisma.lead.count({
+        where: { ...base, registeredAt: { not: null } },
+      }),
+      this.prisma.lead.count({
+        where: { ...base, depositedAt: { not: null } },
+      }),
+    ]);
     // How the last call to each number went.
     const byOutcome = await this.prisma.lead.groupBy({
       by: ['lastOutcome'],
@@ -186,33 +205,42 @@ export class LeadsService {
     const ids = members.map((member) => member.id);
     const base = { organizationId, deletedAt: null };
 
-    const [assigned, notCalled, calls, registered, deposited] = await Promise.all([
-      this.prisma.lead.groupBy({
-        by: ['assignedToId'],
-        where: { ...base, assignedToId: { in: ids } },
-        _count: { _all: true },
-      }),
-      this.prisma.lead.groupBy({
-        by: ['assignedToId'],
-        where: { ...base, assignedToId: { in: ids }, callCount: 0 },
-        _count: { _all: true },
-      }),
-      this.prisma.leadCall.groupBy({
-        by: ['userId'],
-        where: { organizationId, userId: { in: ids } },
-        _count: { _all: true },
-      }),
-      this.prisma.lead.groupBy({
-        by: ['creditedToId'],
-        where: { ...base, creditedToId: { in: ids }, registeredAt: { not: null } },
-        _count: { _all: true },
-      }),
-      this.prisma.lead.groupBy({
-        by: ['creditedToId'],
-        where: { ...base, creditedToId: { in: ids }, depositedAt: { not: null } },
-        _count: { _all: true },
-      }),
-    ]);
+    const [assigned, notCalled, calls, registered, deposited] =
+      await Promise.all([
+        this.prisma.lead.groupBy({
+          by: ['assignedToId'],
+          where: { ...base, assignedToId: { in: ids } },
+          _count: { _all: true },
+        }),
+        this.prisma.lead.groupBy({
+          by: ['assignedToId'],
+          where: { ...base, assignedToId: { in: ids }, callCount: 0 },
+          _count: { _all: true },
+        }),
+        this.prisma.leadCall.groupBy({
+          by: ['userId'],
+          where: { organizationId, userId: { in: ids } },
+          _count: { _all: true },
+        }),
+        this.prisma.lead.groupBy({
+          by: ['creditedToId'],
+          where: {
+            ...base,
+            creditedToId: { in: ids },
+            registeredAt: { not: null },
+          },
+          _count: { _all: true },
+        }),
+        this.prisma.lead.groupBy({
+          by: ['creditedToId'],
+          where: {
+            ...base,
+            creditedToId: { in: ids },
+            depositedAt: { not: null },
+          },
+          _count: { _all: true },
+        }),
+      ]);
 
     const tally = <T extends { _count: { _all: number } }>(
       rows: T[],
@@ -291,7 +319,10 @@ export class LeadsService {
 
       if (assignedToId) {
         const created = await tx.lead.findMany({
-          where: { organizationId, phone: { in: [...fresh, ...removed.map((l) => l.phone)] } },
+          where: {
+            organizationId,
+            phone: { in: [...fresh, ...removed.map((l) => l.phone)] },
+          },
           select: { id: true },
         });
         await tx.leadAssignment.createMany({
@@ -344,14 +375,19 @@ export class LeadsService {
         },
         select: { id: true, assignedToId: true },
         orderBy: { createdAt: 'asc' },
-        ...(dto.takeUnassigned !== undefined ? { take: dto.takeUnassigned } : {}),
+        ...(dto.takeUnassigned !== undefined
+          ? { take: dto.takeUnassigned }
+          : {}),
       });
       const changing = leads.filter((lead) => lead.assignedToId !== toUserId);
       if (!changing.length) return 0;
 
       await tx.lead.updateMany({
         where: { id: { in: changing.map((lead) => lead.id) } },
-        data: { assignedToId: toUserId, assignedAt: toUserId ? new Date() : null },
+        data: {
+          assignedToId: toUserId,
+          assignedAt: toUserId ? new Date() : null,
+        },
       });
       await tx.leadAssignment.createMany({
         data: changing.map((lead) => ({
@@ -475,14 +511,19 @@ export class LeadsService {
     return { message: 'Number removed' };
   }
 
-  /** People who can be given numbers: anyone holding a telemarketing role here. */
+  /**
+   * People who ring numbers: anyone with the Telemarketer role here. A Lead
+   * Telemarketer hands numbers out and is never given any, whatever other
+   * role they hold.
+   */
   async telemarketers(organizationId: string) {
-    const users = await this.prisma.user.findMany({
+    return this.prisma.user.findMany({
       where: {
         deletedAt: null,
         memberships: { some: { organizationId } },
         roles: {
-          some: { organizationId, role: { name: { in: TELEMARKETING_ROLES } } },
+          some: { organizationId, role: { name: TELEMARKETER_ROLE } },
+          none: { organizationId, role: { name: LEAD_ROLE } },
         },
       },
       select: {
@@ -491,17 +532,9 @@ export class LeadsService {
         lastName: true,
         email: true,
         status: true,
-        roles: {
-          where: { organizationId, role: { name: { in: TELEMARKETING_ROLES } } },
-          select: { role: { select: { name: true } } },
-        },
       },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     });
-    return users.map(({ roles, ...rest }) => ({
-      ...rest,
-      isLead: roles.some((item) => item.role.name === 'TELEMARKETER_LEAD'),
-    }));
   }
 
   private async assertTelemarketer(organizationId: string, userId: string) {

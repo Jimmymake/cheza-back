@@ -23,7 +23,10 @@ function date(value: unknown): Date | null {
  * reply. The search also matches referral codes, so the phone is compared
  * again here. `phone` is in stored form (254712345678).
  */
-export function findPlayer(reply: unknown, phone: string): PlatformPlayer | null {
+export function findPlayer(
+  reply: unknown,
+  phone: string,
+): PlatformPlayer | null {
   const users = (reply as { users?: unknown } | null)?.users;
   if (!Array.isArray(users)) return null;
   for (const user of users as Array<Record<string, unknown>>) {

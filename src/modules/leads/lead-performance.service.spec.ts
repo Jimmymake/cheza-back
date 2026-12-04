@@ -16,7 +16,6 @@ const amina = {
   lastName: 'Otieno',
   email: 'amina@example.com',
   status: 'ACTIVE',
-  isLead: false,
 };
 
 /** Results in the order the service asks: calls, numbers, reached, outcomes, registered, deposited. */
@@ -87,7 +86,7 @@ describe('LeadPerformanceService', () => {
       [],
     ]);
     prisma.user.findMany.mockResolvedValue([
-      { ...amina, id: 'user-gone', firstName: 'Brian', isLead: undefined },
+      { ...amina, id: 'user-gone', firstName: 'Brian' },
     ]);
 
     const result = await service.team(

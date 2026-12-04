@@ -13,6 +13,7 @@ export function normalizePhone(input: unknown): string | null {
   if (/^[17]\d{8}$/.test(digits)) return `254${digits}`;
   if (/^254[17]\d{8}$/.test(digits)) return digits;
   // Another country: keep it as long as it looks like a full number.
-  if (/^[1-9]\d{9,14}$/.test(digits) && !digits.startsWith('254')) return digits;
+  if (/^[1-9]\d{9,14}$/.test(digits) && !digits.startsWith('254'))
+    return digits;
   return null;
 }

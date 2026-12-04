@@ -7,6 +7,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -18,11 +19,13 @@ import {
   ImportLeadsDto,
   LeadIdsQueryDto,
   LeadQueryDto,
+  LeadScheduleDto,
   LeadSummaryQueryDto,
   LogCallDto,
   PerformanceQueryDto,
 } from './dto/lead.dto';
 import { LeadPerformanceService } from './lead-performance.service';
+import { LeadScheduleService } from './lead-schedule.service';
 import { LeadTrackingService } from './lead-tracking.service';
 import { LeadsService } from './leads.service';
 
@@ -38,6 +41,7 @@ export class LeadsController {
     private readonly leads: LeadsService,
     private readonly tracking: LeadTrackingService,
     private readonly performance: LeadPerformanceService,
+    private readonly schedule: LeadScheduleService,
   ) {}
 
   @Get()
@@ -84,6 +88,19 @@ export class LeadsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.performance.person(userId, query, user);
+  }
+
+  /** The daily hand-out of unassigned numbers, and when it last ran. */
+  @Get('schedule')
+  @RequirePermissions('lead:assign')
+  getSchedule(@CurrentUser() user: AuthUser) {
+    return this.schedule.get(user);
+  }
+
+  @Put('schedule')
+  @RequirePermissions('lead:assign')
+  setSchedule(@Body() dto: LeadScheduleDto, @CurrentUser() user: AuthUser) {
+    return this.schedule.update(dto, user);
   }
 
   /** Whether ChezaScore tracking is set up, and when it last ran. */

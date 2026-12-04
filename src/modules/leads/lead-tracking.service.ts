@@ -146,11 +146,18 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
           { platformCheckedAt: null },
           {
             trackingUntil: { gt: now },
-            platformCheckedAt: { lt: new Date(now.getTime() - RECHECK_AFTER_MS) },
+            platformCheckedAt: {
+              lt: new Date(now.getTime() - RECHECK_AFTER_MS),
+            },
           },
         ],
       },
-      select: { id: true, phone: true, trackingUntil: true, creditedToId: true },
+      select: {
+        id: true,
+        phone: true,
+        trackingUntil: true,
+        creditedToId: true,
+      },
       orderBy: { platformCheckedAt: { sort: 'asc', nulls: 'first' } },
       take: LOOKUPS_PER_RUN,
     });
@@ -173,7 +180,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
   private async checkRegistration(
     lead: TrackedLead,
   ): Promise<'none' | 'registered' | 'already'> {
-    const reply = await this.platform.findUserByPhone(toPlatformPhone(lead.phone));
+    const reply = await this.platform.findUserByPhone(
+      toPlatformPhone(lead.phone),
+    );
     const player = findPlayer(reply, lead.phone);
     const checkedAt = new Date();
 
@@ -250,7 +259,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       for (const time of batch.times) {
         if (!newest || time > newest) newest = time;
       }
-      deposits.push(...batch.deposits.filter((deposit) => deposit.at >= stopAt));
+      deposits.push(
+        ...batch.deposits.filter((deposit) => deposit.at >= stopAt),
+      );
       // Newest first: once a whole page is older than the stop point, so is the rest.
       if (batch.times.every((time) => time < stopAt)) break;
     }
@@ -269,7 +280,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     if (deposits.length === 0) return 0;
     // A number's earliest deposit is the one that counts.
     const earliest = new Map<string, Date>();
-    for (const deposit of [...deposits].sort((a, b) => a.at.getTime() - b.at.getTime())) {
+    for (const deposit of [...deposits].sort(
+      (a, b) => a.at.getTime() - b.at.getTime(),
+    )) {
       if (!earliest.has(deposit.phone)) earliest.set(deposit.phone, deposit.at);
     }
 
@@ -334,7 +347,10 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The telemarketer who made the last call at or before this moment. */
-  private async callerBefore(leadId: string, moment: Date): Promise<string | null> {
+  private async callerBefore(
+    leadId: string,
+    moment: Date,
+  ): Promise<string | null> {
     const call = await this.prisma.leadCall.findFirst({
       where: { leadId, calledAt: { lte: moment } },
       orderBy: { calledAt: 'desc' },

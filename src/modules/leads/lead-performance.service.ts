@@ -150,10 +150,7 @@ export class LeadPerformanceService {
         0,
       );
 
-    const people = [
-      ...members,
-      ...former.map((person) => ({ ...person, isLead: false })),
-    ].map((person) => {
+    const people = [...members, ...former].map((person) => {
       const calls = rows.calls.filter((row) => row.userId === person.id);
       return {
         ...person,

@@ -29,6 +29,8 @@ A removed number is soft-deleted. Uploading it again brings it back with its cal
 | `GET /leads/summary` | `lead:read` | Counts for the numbers the caller may see, with how the last call to each went (`outcomes`). The lead can add `assignedTo=<user id>` for one telemarketer's results |
 | `GET /leads/ids` | `lead:assign` | `take` plus the list filters. The ids of the first `take` numbers of that list, so the lead can tick 50 or 140 in a row |
 | `GET /leads/team` | `lead:read:all` | Every telemarketer with assigned, not called, calls, registered, deposited |
+| `GET /leads/schedule` | `lead:assign` | The daily hand-out settings, the last run, the size of the unassigned pool and the number of active telemarketers |
+| `PUT /leads/schedule` | `lead:assign` | Sets the daily hand-out: `enabled`, `perPerson` (1–500), `time` (`08:00`, East Africa Time), `days` (1 Monday – 7 Sunday), `mode` (`ADD` gives everyone `perPerson` new numbers; `TOP_UP` fills each person back up to `perPerson` uncalled numbers) |
 | `GET /leads/performance` | `telemarketing:report:read` | Work over a period (`from`, `to` as `2026-12-04`, East Africa Time; last 30 days when left out, one year at most): team `totals`, a row per day (`days`), Monday-to-Sunday `weeks`, and each telemarketer's calls, numbers reached, days with calls, interested, registered and deposited (`people`) |
 | `GET /leads/performance/:userId` | `telemarketing:report:read` | The same for one person, plus how their calls went (`outcomes`) |
 | `POST /leads/import` | `lead:create` | `{ leads: [{ phone, name? }], assignToUserId? }`, at most 5000 rows. Returns `{ added, duplicates, invalid }` |
@@ -38,6 +40,8 @@ A removed number is soft-deleted. Uploading it again brings it back with its cal
 | `DELETE /leads/:id` | `lead:delete` | Soft-deletes the number |
 
 Without `lead:read:all` a user only ever sees and reports on numbers assigned to them; another person's number answers `404`. Their summary counts only their own numbers, the team table is closed to them, a number's hand-over history is left out, and the audit log shows them only their own entries. Only the Lead Telemarketer and Super Admin see how other telemarketers are doing.
+
+A Lead Telemarketer is never given numbers and is not listed in the team: numbers can only be handed to people with the Telemarketer role who are not also a lead.
 
 Outcomes: `INTERESTED`, `NOT_INTERESTED`, `CALL_BACK`, `NO_ANSWER`, `UNREACHABLE`, `WRONG_NUMBER`, `ALREADY_REGISTERED`. `ALREADY_REGISTERED` marks the number registered, credits nobody, and starts no window.
 
@@ -69,3 +73,7 @@ Limits: status is up to 5 minutes behind; if Redis loses the stop point, the nex
 ## Not built yet
 
 - Campaigns and telemarketing reports.
+
+## Daily hand-out
+
+`LeadScheduleService` checks every five minutes. When the schedule is on, today is a chosen day, the time has passed and nothing has run today, every active telemarketer is given numbers from the unassigned pool, oldest first. A short pool is shared evenly. Each hand-out writes hand-over history and a `lead.assigned` audit entry (`scheduled: true`) in the name of whoever last saved the schedule. The settings live in `organizations.settings.leadSchedule`; a Redis lock stops two processes running it together. Turning it on after today's time has passed hands out within five minutes.
