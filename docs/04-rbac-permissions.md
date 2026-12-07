@@ -294,6 +294,6 @@ Seeding must be idempotent.
 
 ## Everything is assigned by a Super Admin
 
-- A new login starts with **no role and no permissions**. The automatic role by department or designation is switched off (`DEPARTMENT_ROLES` / `DESIGNATION_ROLES` in `src/modules/employees/default-departments.ts` are empty). Until a Super Admin gives the person a role or permissions on the Users & roles page, they can sign in but see only a "waiting for access" message.
+- A new employee's login starts with **the role of where they work**, so they see their pages the first time they sign in: Finance → `FINANCE`, Support → `SUPPORT`, Tech → `TECH`, Telemarketers → `TELEMARKETER`, and the Lead Telemarketer designation → `TELEMARKETER_LEAD` (`DEPARTMENT_ROLES` / `DESIGNATION_ROLES` in `src/modules/employees/default-departments.ts`). The role brings its permissions; a Super Admin can change either on the Users & roles page. Only a login with no department still sees the "waiting for access" message. Migration `20261207120000_default_roles_and_permissions` gives every role its starting permissions and every role-less employee their role; it only adds.
 - Every menu item and Overview card in the web app is tied to a permission. Four permissions exist only for that: `branch:read`, `shift:read`, `holiday:read` and `call_script:read`.
 - The role lists in `prisma/seed.ts` are a starting point only. The seed fills in a role that has no permissions yet and otherwise leaves it alone, so what a Super Admin changed is kept. Super Admin always gets the full catalog.

@@ -40,6 +40,10 @@ interface OutcomeCount {
   outcome: CallOutcome;
   count: number;
 }
+interface PersonAmount {
+  userId: string;
+  amount: string;
+}
 interface DayCredit {
   day: string;
   userId: string;
@@ -74,6 +78,13 @@ function mondayOf(day: string): string {
   const time = dayTime(day);
   const weekday = (new Date(time).getUTCDay() + 6) % 7;
   return isoDay(time - weekday * DAY_MS);
+}
+
+/** Adds amounts up without losing cents: "1500.00". */
+function money(rows: PersonAmount[]): string {
+  return rows
+    .reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0))
+    .toFixed(2);
 }
 
 /** Adds the days up into Monday-to-Sunday weeks, oldest first. */
@@ -165,6 +176,9 @@ export class LeadPerformanceService {
         ),
         registered: sum(rows.registered, person.id, (row) => row.count),
         deposited: sum(rows.deposited, person.id, (row) => row.count),
+        depositAmount: money(
+          rows.amounts.filter((row) => row.userId === person.id),
+        ),
       };
     });
 
@@ -173,7 +187,10 @@ export class LeadPerformanceService {
       from: range.from,
       to: range.to,
       timeZone: REPORT_TIME_ZONE,
-      totals: this.totals(days, rows.reached),
+      totals: {
+        ...this.totals(days, rows.reached),
+        depositAmount: money(rows.amounts),
+      },
       days,
       weeks: tallyWeeks(days),
       people,
@@ -211,7 +228,10 @@ export class LeadPerformanceService {
       from: range.from,
       to: range.to,
       timeZone: REPORT_TIME_ZONE,
-      totals: this.totals(days, rows.reached),
+      totals: {
+        ...this.totals(days, rows.reached),
+        depositAmount: money(rows.amounts),
+      },
       outcomes,
       days,
       weeks: tallyWeeks(days),
@@ -305,7 +325,7 @@ export class LeadPerformanceService {
       : Prisma.sql`AND credited_to_id IS NOT NULL`;
     const callsWhere = Prisma.sql`organization_id = ${organizationId}::uuid AND ${within('called_at')} ${caller}`;
 
-    const [calls, numbers, reached, outcomes, registered, deposited] =
+    const [calls, numbers, reached, outcomes, registered, deposited, amounts] =
       await Promise.all([
         this.prisma.$queryRaw<DayCalls[]>`
           SELECT ${localDay('called_at')} AS day, user_id AS "userId",
@@ -335,6 +355,14 @@ export class LeadPerformanceService {
           WHERE organization_id = ${organizationId}::uuid AND deleted_at IS NULL
             AND ${within('deposited_at')} ${credited}
           GROUP BY 1, 2`,
+        // Money paid in during the period by players counted for someone.
+        this.prisma.$queryRaw<PersonAmount[]>`
+          SELECT l.credited_to_id AS "userId", sum(d.amount)::text AS amount
+          FROM lead_deposits d JOIN leads l ON l.id = d.lead_id
+          WHERE l.organization_id = ${organizationId}::uuid AND l.deleted_at IS NULL
+            AND ${within('d.occurred_at')}
+            ${userId ? Prisma.sql`AND l.credited_to_id = ${userId}::uuid` : Prisma.sql`AND l.credited_to_id IS NOT NULL`}
+          GROUP BY 1`,
       ]);
     return {
       calls,
@@ -343,6 +371,7 @@ export class LeadPerformanceService {
       outcomes,
       registered,
       deposited,
+      amounts: amounts ?? [],
     };
   }
 }

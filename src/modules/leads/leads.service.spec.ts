@@ -42,6 +42,11 @@ function createService() {
       groupBy: jest.fn().mockResolvedValue([]),
     },
     user: { findMany: jest.fn().mockResolvedValue([]) },
+    leadDeposit: {
+      groupBy: jest.fn().mockResolvedValue([]),
+      aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
+    },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(async (run: (client: typeof tx) => unknown) =>
       run(tx),
     ),
@@ -156,7 +161,7 @@ describe('LeadsService', () => {
     });
   });
 
-  it('marks a number registered, with no watch, when the person already had an account', async () => {
+  it('does not let a caller mark a number as registered: the platform decides', async () => {
     const { service, prisma, tx } = createService();
     prisma.lead.findFirst.mockResolvedValue({
       id: 'lead-1',
@@ -164,16 +169,14 @@ describe('LeadsService', () => {
       registeredAt: null,
     });
 
-    await service.logCall(
-      'lead-1',
-      { outcome: 'ALREADY_REGISTERED' },
-      telemarketer,
-    );
-
-    expect(tx.lead.update.mock.calls[0][0].data).toMatchObject({
-      alreadyRegistered: true,
-      trackingUntil: null,
-    });
+    await expect(
+      service.logCall(
+        'lead-1',
+        { outcome: 'ALREADY_REGISTERED' },
+        telemarketer,
+      ),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(tx.lead.update).not.toHaveBeenCalled();
   });
 
   it("does not let the lead report a call on someone else's number", async () => {
@@ -289,5 +292,33 @@ describe('LeadsService bulk delete', () => {
       }),
     );
     expect(audit.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('LeadsService and registered numbers', () => {
+  it('never hands a number that already plays to a telemarketer', async () => {
+    const { service, prisma, tx } = createService();
+    prisma.user.findMany.mockResolvedValue([{ id: 'user-tm' }]);
+
+    await service.assign({ takeUnassigned: 50, userId: 'user-tm' }, lead);
+
+    expect(tx.lead.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          assignedToId: null,
+          registeredAt: null,
+        }),
+      }),
+    );
+  });
+
+  it('still lets any number be moved back to the pool', async () => {
+    const { service, tx } = createService();
+
+    await service.assign({ leadIds: ['a'], userId: null }, lead);
+
+    expect(tx.lead.findMany.mock.calls[0][0].where).not.toHaveProperty(
+      'registeredAt',
+    );
   });
 });

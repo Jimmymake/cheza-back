@@ -10,6 +10,9 @@ export interface PlatformPlayer {
 export interface PlatformDeposit {
   phone: string;
   at: Date;
+  /** The platform's transaction id and the amount, when it sent them. */
+  id?: string;
+  amount?: string;
 }
 
 /** Money a player moved, as the referral totals need it. */
@@ -76,10 +79,16 @@ export function readTransactions(reply: unknown): {
     if (!at) continue;
     times.push(at);
     const phone = normalizePhone(row.phone);
-    if (phone && row.type === 'deposit' && row.status === 'success') {
-      deposits.push({ phone, at });
-    }
     const amount = Number(row.amount);
+    if (phone && row.type === 'deposit' && row.status === 'success') {
+      const known =
+        typeof row._id === 'string' && Number.isFinite(amount) && amount > 0;
+      deposits.push(
+        known
+          ? { phone, at, id: row._id as string, amount: amount.toFixed(2) }
+          : { phone, at },
+      );
+    }
     if (
       row.status === 'success' &&
       (row.type === 'deposit' || row.type === 'withdrawal') &&

@@ -152,12 +152,17 @@ export class LeadsController {
 
   @Post(':id/calls')
   @RequirePermissions('call:create')
-  logCall(
+  async logCall(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: LogCallDto,
     @CurrentUser() user: AuthUser,
   ) {
-    return this.leads.logCall(id, dto, user);
+    const saved = await this.leads.logCall(id, dto, user);
+    // The caller does not say who is registered; ChezaScore is asked now.
+    const found = await this.tracking.checkLead(id);
+    return found === 'skipped' || found === 'none'
+      ? saved
+      : this.leads.findOne(id, user);
   }
 
   @Delete(':id')

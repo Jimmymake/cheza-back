@@ -10,7 +10,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { RedisService } from '@/redis/redis.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import { LeadScheduleDto } from './dto/lead.dto';
-import { LeadsService } from './leads.service';
+import { LeadsService, POOL_ORDER } from './leads.service';
 
 const CHECK_EVERY_MS = 5 * 60 * 1000;
 const LOCK_KEY = 'leads:schedule:lock';
@@ -151,7 +151,13 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
         select: { settings: true },
       }),
       this.prisma.lead.count({
-        where: { organizationId, deletedAt: null, assignedToId: null },
+        // Only numbers that can be handed out: a player never is.
+        where: {
+          organizationId,
+          deletedAt: null,
+          assignedToId: null,
+          registeredAt: null,
+        },
       }),
       this.activeTelemarketers(organizationId),
     ]);
@@ -265,9 +271,15 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
       const wanted = wants.reduce((total, want) => total + want, 0);
       const pool = wanted
         ? await tx.lead.findMany({
-            where: { organizationId, deletedAt: null, assignedToId: null },
+            // A number already registered on ChezaScore is never handed out.
+            where: {
+              organizationId,
+              deletedAt: null,
+              assignedToId: null,
+              registeredAt: null,
+            },
             select: { id: true },
-            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            orderBy: POOL_ORDER,
             take: wanted,
           })
         : [];

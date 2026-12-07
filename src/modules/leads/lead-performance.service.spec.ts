@@ -22,6 +22,8 @@ const amina = {
 function createService(results: unknown[][] = [[], [], [], [], [], []]) {
   const queryRaw = jest.fn();
   for (const result of results) queryRaw.mockResolvedValueOnce(result);
+  // Deposit amounts, asked for last.
+  queryRaw.mockResolvedValue([{ userId: 'user-a', amount: '1500.50' }]);
   const prisma = {
     $queryRaw: queryRaw,
     user: {
@@ -62,6 +64,7 @@ describe('LeadPerformanceService', () => {
       deposited: 1,
       activeDays: 1,
       callsPerActiveDay: 40,
+      depositAmount: '1500.50',
     });
     expect(result.people).toEqual([
       expect.objectContaining({

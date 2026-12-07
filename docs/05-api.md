@@ -221,7 +221,7 @@ Departments are a fixed list — Finance, Support, Tech, Telemarketers — creat
 
 Deleting an employee takes two steps, both guarded by `employee:delete`. `POST /employees/:id/delete-code` emails a 6-digit code to the signed-in user (not to the employee) and returns `{ sentTo, expiresInSeconds, resendInSeconds }`, where `sentTo` is the masked address. `DELETE /employees/:id` then needs the body `{ "code": "482913" }`. A code works once, for that user and that employee, for 10 minutes; only its hash is kept, in Redis. A wrong code is `400 DELETE_CODE_INVALID`; a missing, expired, or used code, or one guessed wrong 5 times, is `400 DELETE_CODE_EXPIRED`. Asking for another code within 60 seconds is `429 DELETE_CODE_RECENTLY_SENT`, and a mail failure is `503 DELETE_CODE_NOT_SENT`. Deleting also releases the employee's login link, so the same email can be added again.
 
-Every organization starts with four designations, each tied to a department: **Lead Telemarketer** and **Telemarketer** → Telemarketers, **Accountant** → Finance, and **Support Agent** → Support (`default-departments.ts`); more can be added.
+Every organization starts with five designations, each tied to a department: **Lead Telemarketer** and **Telemarketer** → Telemarketers, **Accountant** → Finance, **Support Agent** → Support, and **Tech Support** → Tech (`default-departments.ts`); more can be added.
 
 Creating an employee with an email also creates their login and emails an invitation (see `11-email.md`). The response adds `invitation`: `sent`, `failed`, `existing_user`, or `none`.
 

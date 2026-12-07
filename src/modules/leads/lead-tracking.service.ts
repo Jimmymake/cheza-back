@@ -20,7 +20,7 @@ import {
 /** How often the platform is checked. */
 const RUN_EVERY_MS = 5 * 60 * 1000;
 /** Numbers looked up per run, and how many lookups go out at once. */
-const LOOKUPS_PER_RUN = 150;
+const LOOKUPS_PER_RUN = 300;
 const LOOKUPS_AT_ONCE = 5;
 /** A called number that has not registered yet is looked up again this often. */
 const RECHECK_AFTER_MS = 3 * 60 * 60 * 1000;
@@ -36,6 +36,8 @@ const TRANSACTION_OVERLAP_MS = 2 * 60 * 60 * 1000;
 const LOCK_KEY = 'leads:tracking:lock';
 const CURSOR_KEY = 'leads:tracking:transactions-cursor';
 const LAST_RUN_KEY = 'leads:tracking:last-run';
+/** Set once the amounts of deposits found before amounts were kept have been looked for. */
+const AMOUNTS_BACKFILLED_KEY = 'leads:tracking:amounts-backfilled';
 
 export interface TrackingResult {
   configured: boolean;
@@ -103,6 +105,34 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       configured: this.platform.isConfigured(),
       lastRunAt: await this.redis.get(LAST_RUN_KEY),
     };
+  }
+
+  /**
+   * Asks the platform about one number straight away, so a call report shows
+   * at once whether the person is a player. Never throws: if the platform
+   * cannot be reached, the regular check picks the number up later.
+   */
+  async checkLead(
+    leadId: string,
+  ): Promise<'none' | 'registered' | 'already' | 'skipped'> {
+    if (!this.platform.isConfigured()) return 'skipped';
+    try {
+      const lead = await this.prisma.lead.findFirst({
+        where: { id: leadId, deletedAt: null, registeredAt: null },
+        select: {
+          id: true,
+          phone: true,
+          trackingUntil: true,
+          creditedToId: true,
+        },
+      });
+      if (!lead) return 'skipped';
+      return await this.checkRegistration(lead);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(`Could not check a number after its call: ${reason}`);
+      return 'skipped';
+    }
   }
 
   /** One full check. Safe to call by hand; a run already in progress wins. */
@@ -212,7 +242,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
 
     if (!inWindow) {
       // A player from before the call (or with no call at all) is nobody's
-      // conversion, so there is nothing further to watch for.
+      // conversion, so there is nothing further to watch for. One nobody has
+      // rung yet is also taken off the telemarketer's list: there is no point
+      // calling someone who already plays.
       await this.prisma.lead.update({
         where: { id: lead.id },
         data: {
@@ -220,6 +252,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
           alreadyRegistered: true,
           trackingUntil: null,
           platformCheckedAt: checkedAt,
+          ...(firstCall === null
+            ? { assignedToId: null, assignedAt: null }
+            : {}),
         },
       });
       return 'already';
@@ -253,6 +288,25 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       stopAt = oldest?.calledAt ?? new Date();
     }
 
+    // Once: numbers marked as deposited before amounts were kept have no
+    // amount yet, so read back as far as the earliest of them (as far as one
+    // run reaches).
+    if (!(await this.redis.get(AMOUNTS_BACKFILLED_KEY))) {
+      const earliest = await this.prisma.lead.findFirst({
+        where: {
+          deletedAt: null,
+          depositedAt: { not: null },
+          deposits: { none: {} },
+        },
+        orderBy: { depositedAt: 'asc' },
+        select: { depositedAt: true },
+      });
+      if (earliest?.depositedAt && earliest.depositedAt < stopAt) {
+        stopAt = earliest.depositedAt;
+      }
+      await this.redis.set(AMOUNTS_BACKFILLED_KEY, new Date().toISOString());
+    }
+
     const deposits: PlatformDeposit[] = [];
     const movements: PlatformMovement[] = [];
     let newest: Date | undefined;
@@ -281,11 +335,63 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     }
 
     result.deposited += await this.applyDeposits(deposits);
+    await this.recordDepositAmounts(deposits);
     await this.referrals.recordTransactions(movements);
     if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
   }
 
   /** Marks the watched numbers these deposits belong to. Returns how many. */
+  /**
+   * Keeps the amount of every deposit a credited player made from their first
+   * counted deposit until the end of the watching window.
+   */
+  private async recordDepositAmounts(
+    deposits: PlatformDeposit[],
+  ): Promise<number> {
+    const priced = deposits.filter((deposit) => deposit.id && deposit.amount);
+    if (priced.length === 0) return 0;
+    const leads =
+      (await this.prisma.lead.findMany({
+        where: {
+          phone: { in: [...new Set(priced.map((deposit) => deposit.phone))] },
+          deletedAt: null,
+          alreadyRegistered: false,
+          depositedAt: { not: null },
+          trackingUntil: { not: null },
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          phone: true,
+          depositedAt: true,
+          trackingUntil: true,
+        },
+      })) ?? [];
+
+    const data = leads.flatMap((lead) =>
+      priced
+        .filter(
+          (deposit) =>
+            deposit.phone === lead.phone &&
+            deposit.at >= lead.depositedAt! &&
+            deposit.at <= lead.trackingUntil!,
+        )
+        .map((deposit) => ({
+          organizationId: lead.organizationId,
+          leadId: lead.id,
+          platformTransactionId: deposit.id!,
+          amount: deposit.amount!,
+          occurredAt: deposit.at,
+        })),
+    );
+    if (data.length === 0) return 0;
+    const created = await this.prisma.leadDeposit.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return created.count;
+  }
+
   private async applyDeposits(deposits: PlatformDeposit[]): Promise<number> {
     if (deposits.length === 0) return 0;
     // A number's earliest deposit is the one that counts.

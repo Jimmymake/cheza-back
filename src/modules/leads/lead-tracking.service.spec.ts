@@ -11,6 +11,8 @@ const WINDOW_END = new Date('2026-12-31T10:00:00Z');
 function createService(options: {
   leads?: unknown[];
   depositLeads?: unknown[];
+  /** Numbers already marked as deposited, for keeping amounts. */
+  pricedLeads?: unknown[];
   users?: unknown[];
   transactions?: unknown[];
   firstCall?: { calledAt: Date } | null;
@@ -21,9 +23,16 @@ function createService(options: {
       findMany: jest
         .fn()
         .mockResolvedValueOnce(options.leads ?? [])
-        .mockResolvedValueOnce(options.depositLeads ?? []),
+        .mockResolvedValueOnce(options.depositLeads ?? [])
+        .mockResolvedValue(options.pricedLeads ?? []),
+      findFirst: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
       findUnique: jest.fn().mockResolvedValue({ creditedToId: null }),
+    },
+    leadDeposit: {
+      createMany: jest.fn(async ({ data }: { data: unknown[] }) => ({
+        count: data.length,
+      })),
     },
     leadCall: {
       findFirst: jest.fn(async (args: { orderBy: { calledAt: string } }) =>
@@ -180,6 +189,107 @@ describe('LeadTrackingService', () => {
     expect(store.get('leads:tracking:transactions-cursor')).toBe(
       '2026-12-04T09:00:00.000Z',
     );
+  });
+
+  it('keeps the amount of each deposit inside the window, once per transaction', async () => {
+    const { service, prisma } = createService({
+      pricedLeads: [
+        {
+          id: 'lead-1',
+          organizationId: 'org-1',
+          phone: '254712345678',
+          depositedAt: new Date('2026-12-04T09:00:00Z'),
+          trackingUntil: new Date('2026-12-30T00:00:00Z'),
+        },
+      ],
+      transactions: [
+        {
+          _id: 't2',
+          phone: '0712345678',
+          type: 'deposit',
+          status: 'success',
+          amount: '250',
+          createdAt: '2026-12-05T09:00:00Z',
+        },
+        {
+          _id: 't1',
+          phone: '0712345678',
+          type: 'deposit',
+          status: 'success',
+          amount: '500.5',
+          createdAt: '2026-12-04T09:00:00Z',
+        },
+        // Before the first counted deposit, so before the call.
+        {
+          _id: 't0',
+          phone: '0712345678',
+          type: 'deposit',
+          status: 'success',
+          amount: '900',
+          createdAt: '2026-12-03T23:00:00Z',
+        },
+        // Someone nobody called.
+        {
+          _id: 't9',
+          phone: '0799000111',
+          type: 'deposit',
+          status: 'success',
+          amount: '70',
+          createdAt: '2026-12-05T10:00:00Z',
+        },
+      ],
+    });
+
+    await service.run();
+
+    expect(prisma.leadDeposit.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          leadId: 'lead-1',
+          platformTransactionId: 't2',
+          amount: '250.00',
+        }),
+        expect.objectContaining({
+          leadId: 'lead-1',
+          platformTransactionId: 't1',
+          amount: '500.50',
+        }),
+      ],
+      skipDuplicates: true,
+    });
+  });
+
+  it('checks one number straight after its call report, and never throws', async () => {
+    const { service, prisma, platform } = createService({
+      users: [{ phone: '0712345678', createdAt: '2026-01-05T08:00:00Z' }],
+    });
+    prisma.lead.findFirst.mockResolvedValue(lead);
+
+    // A player from long before the call.
+    expect(await service.checkLead('lead-1')).toBe('already');
+    expect(prisma.lead.update.mock.calls[0][0].data).toMatchObject({
+      alreadyRegistered: true,
+      trackingUntil: null,
+    });
+
+    platform.findUserByPhone.mockRejectedValue(new Error('platform down'));
+    expect(await service.checkLead('lead-1')).toBe('skipped');
+  });
+
+  it("takes an uncalled number that already plays off the telemarketer's list", async () => {
+    const { service, prisma } = createService({
+      leads: [lead],
+      users: [{ phone: '0712345678', createdAt: '2026-01-05T08:00:00Z' }],
+      firstCall: null,
+    });
+
+    await service.run();
+
+    expect(prisma.lead.update.mock.calls[0][0].data).toMatchObject({
+      alreadyRegistered: true,
+      assignedToId: null,
+      assignedAt: null,
+    });
   });
 
   it('ignores a deposit made before the first call', async () => {

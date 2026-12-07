@@ -17,6 +17,7 @@ import { EmployeesModule } from '@/modules/employees/employees.module';
 import { InvitationsModule } from './modules/invitations/invitations.module';
 import { FinanceModule } from '@/modules/finance/finance.module';
 import { HealthModule } from '@/modules/health/health.module';
+import { AttendanceModule } from '@/modules/attendance/attendance.module';
 import { LeadsModule } from '@/modules/leads/leads.module';
 import { TicketsModule } from '@/modules/tickets/tickets.module';
 import { MailModule } from '@/modules/mail/mail.module';
@@ -50,6 +51,7 @@ import { RbacModule } from '@/modules/rbac/rbac.module';
     PlatformModule,
     LeadsModule,
     TicketsModule,
+    AttendanceModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

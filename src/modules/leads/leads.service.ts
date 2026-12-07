@@ -32,6 +32,16 @@ const LIST_ORDER: Prisma.LeadOrderByWithRelationInput[] = [
   { id: 'asc' },
 ];
 
+/**
+ * How the unassigned pool is handed out: numbers ChezaScore has already been
+ * asked about go first (so a player is not handed out by mistake), oldest first.
+ */
+export const POOL_ORDER: Prisma.LeadOrderByWithRelationInput[] = [
+  { platformCheckedAt: { sort: 'asc', nulls: 'last' } },
+  { createdAt: 'asc' },
+  { id: 'asc' },
+];
+
 const person = {
   select: { id: true, firstName: true, lastName: true },
 } as const;
@@ -103,8 +113,12 @@ export class LeadsService {
       this.prisma.lead.count({ where }),
     ]);
 
+    const amounts = await this.depositAmounts(items.map((item) => item.id));
     return {
-      data: items,
+      data: items.map((item) => ({
+        ...item,
+        depositAmount: amounts.get(item.id) ?? null,
+      })),
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -126,7 +140,11 @@ export class LeadsService {
     // Who held the number before is the lead's business. A telemarketer gets
     // the call reports, which they need to pick the conversation up, and
     // nothing about how the number moved around the team.
-    return seesAll(user) ? lead : { ...lead, assignments: [] };
+    const depositAmount =
+      (await this.depositAmounts([lead.id])).get(lead.id) ?? null;
+    return seesAll(user)
+      ? { ...lead, depositAmount }
+      : { ...lead, depositAmount, assignments: [] };
   }
 
   /**
@@ -161,7 +179,10 @@ export class LeadsService {
     ] = await Promise.all([
       this.prisma.lead.count({ where: base }),
       seesAll(user)
-        ? this.prisma.lead.count({ where: { ...base, assignedToId: null } })
+        ? // Numbers that can still be handed out: a player is never assigned.
+          this.prisma.lead.count({
+            where: { ...base, assignedToId: null, registeredAt: null },
+          })
         : Promise.resolve(0),
       this.prisma.lead.count({ where: { ...base, callCount: 0 } }),
       this.prisma.lead.count({ where: { ...base, callCount: { gt: 0 } } }),
@@ -185,8 +206,14 @@ export class LeadsService {
         byOutcome.find((row) => row.lastOutcome === outcome)?._count._all ?? 0,
       ]),
     ) as Record<CallOutcome, number>;
+    const paidIn = await this.prisma.leadDeposit.aggregate({
+      where: { lead: base },
+      _sum: { amount: true },
+    });
     return {
       outcomes,
+      /** Money paid in by called players while their number was watched. */
+      depositAmount: (paidIn._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
       scope: seesAll(user) ? 'all' : 'mine',
       total,
       unassigned,
@@ -252,6 +279,15 @@ export class LeadsService {
     const callsBy = tally(calls, (row) => row.userId);
     const registeredBy = tally(registered, (row) => row.creditedToId);
     const depositedBy = tally(deposited, (row) => row.creditedToId);
+    const amounts = ids.length
+      ? await this.prisma.$queryRaw<Array<{ userId: string; amount: string }>>`
+          SELECT l.credited_to_id AS "userId", sum(d.amount)::text AS amount
+          FROM lead_deposits d JOIN leads l ON l.id = d.lead_id
+          WHERE l.organization_id = ${organizationId}::uuid
+            AND l.deleted_at IS NULL AND l.credited_to_id IS NOT NULL
+          GROUP BY 1`
+      : [];
+    const amountBy = new Map(amounts.map((row) => [row.userId, row.amount]));
 
     return members.map((member) => ({
       ...member,
@@ -260,6 +296,9 @@ export class LeadsService {
       calls: callsBy.get(member.id) ?? 0,
       registered: registeredBy.get(member.id) ?? 0,
       deposited: depositedBy.get(member.id) ?? 0,
+      depositAmount: new Prisma.Decimal(amountBy.get(member.id) ?? 0).toFixed(
+        2,
+      ),
     }));
   }
 
@@ -288,7 +327,7 @@ export class LeadsService {
     const result = await this.prisma.$transaction(async (tx) => {
       const existing = await tx.lead.findMany({
         where: { organizationId, phone: { in: phones } },
-        select: { id: true, phone: true, deletedAt: true },
+        select: { id: true, phone: true, deletedAt: true, registeredAt: true },
       });
       const known = new Set(existing.map((lead) => lead.phone));
       // A number that was removed earlier comes back, history and all.
@@ -308,14 +347,18 @@ export class LeadsService {
         })),
       });
       if (removed.length) {
+        const ids = removed.map((lead) => lead.id);
         await tx.lead.updateMany({
-          where: { id: { in: removed.map((lead) => lead.id) } },
-          data: {
-            deletedAt: null,
-            assignedToId,
-            assignedAt: assignedToId ? now : null,
-          },
+          where: { id: { in: ids } },
+          data: { deletedAt: null, assignedToId: null, assignedAt: null },
         });
+        // A returning number known to be a player stays in the pool.
+        if (assignedToId) {
+          await tx.lead.updateMany({
+            where: { id: { in: ids }, registeredAt: null },
+            data: { assignedToId, assignedAt: now },
+          });
+        }
       }
 
       if (assignedToId) {
@@ -323,6 +366,7 @@ export class LeadsService {
           where: {
             organizationId,
             phone: { in: [...fresh, ...removed.map((l) => l.phone)] },
+            assignedToId,
           },
           select: { id: true },
         });
@@ -373,9 +417,12 @@ export class LeadsService {
           ...(dto.takeUnassigned !== undefined
             ? { assignedToId: null }
             : { id: { in: dto.leadIds ?? [] } }),
+          // Someone who already plays on ChezaScore is never given to a
+          // telemarketer. Moving numbers back to the pool is not affected.
+          ...(toUserId ? { registeredAt: null } : {}),
         },
         select: { id: true, assignedToId: true },
-        orderBy: { createdAt: 'asc' },
+        orderBy: POOL_ORDER,
         ...(dto.takeUnassigned !== undefined
           ? { take: dto.takeUnassigned }
           : {}),
@@ -426,6 +473,16 @@ export class LeadsService {
     if (lead.assignedToId !== user.userId) {
       throw new ForbiddenException('This number is not assigned to you');
     }
+    // Whether someone is a ChezaScore player is not the caller's to say: the
+    // platform is asked after every report. The outcome stays in the list
+    // only for reports written before this rule.
+    if (dto.outcome === CallOutcome.ALREADY_REGISTERED) {
+      throw new BadRequestException({
+        code: 'OUTCOME_NOT_ALLOWED',
+        message:
+          'You cannot mark a number as registered. ChezaScore is checked for you.',
+      });
+    }
     const wantsCallback = dto.outcome === CallOutcome.CALL_BACK;
     if (wantsCallback && !dto.callbackAt) {
       throw new BadRequestException('Say when to call back');
@@ -433,7 +490,6 @@ export class LeadsService {
 
     const now = new Date();
     const callbackAt = wantsCallback ? new Date(dto.callbackAt!) : null;
-    const saidRegistered = dto.outcome === CallOutcome.ALREADY_REGISTERED;
     const trackingUntil = new Date(
       now.getTime() + TRACKING_WINDOW_DAYS * 24 * 60 * 60 * 1000,
     );
@@ -458,17 +514,8 @@ export class LeadsService {
           lastCalledAt: now,
           lastCalledById: user.userId,
           callbackAt,
-          // Someone who was a player before the call is marked registered
-          // and earns nobody a credit, so there is nothing to watch for.
-          ...(saidRegistered
-            ? {
-                alreadyRegistered: true,
-                registeredAt: lead.registeredAt ?? now,
-                trackingUntil: null,
-              }
-            : lead.registeredAt
-              ? {}
-              : { trackingUntil }),
+          // A number already known to be registered has nothing to watch for.
+          ...(lead.registeredAt ? {} : { trackingUntil }),
         },
       });
       await this.audit.log(
@@ -510,6 +557,21 @@ export class LeadsService {
       );
     });
     return { message: 'Number removed' };
+  }
+
+  /** What each of these numbers' players paid in, as "1500.00"; missing when nothing. */
+  private async depositAmounts(leadIds: string[]) {
+    const result = new Map<string, string>();
+    if (!leadIds.length) return result;
+    const rows = await this.prisma.leadDeposit.groupBy({
+      by: ['leadId'],
+      where: { leadId: { in: leadIds } },
+      _sum: { amount: true },
+    });
+    for (const row of rows ?? []) {
+      if (row._sum.amount) result.set(row.leadId, row._sum.amount.toFixed(2));
+    }
+    return result;
   }
 
   /**

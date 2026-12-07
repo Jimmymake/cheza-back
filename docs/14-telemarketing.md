@@ -44,7 +44,7 @@ Without `lead:read:all` a user only ever sees and reports on numbers assigned to
 
 A Lead Telemarketer is never given numbers and is not listed in the team: numbers can only be handed to people with the Telemarketer role who are not also a lead.
 
-Outcomes: `INTERESTED`, `NOT_INTERESTED`, `CALL_BACK`, `NO_ANSWER`, `UNREACHABLE`, `WRONG_NUMBER`, `ALREADY_REGISTERED`. `ALREADY_REGISTERED` marks the number registered, credits nobody, and starts no window.
+Outcomes: `INTERESTED`, `NOT_INTERESTED`, `CALL_BACK`, `NO_ANSWER`, `UNREACHABLE`, `WRONG_NUMBER`, `ALREADY_REGISTERED`. `ALREADY_REGISTERED` can no longer be reported (`400 OUTCOME_NOT_ALLOWED`); it remains only on older reports. A caller never says who is registered: straight after every call report the number is looked up on ChezaScore, and a player from before the call is marked already registered (no credit, no window). If the platform cannot be reached then, the regular check does it within minutes.
 
 Who can be given numbers: anyone holding `TELEMARKETER` or `TELEMARKETER_LEAD` in the organization. Only the lead (and Super Admin) has `lead:create`, `lead:assign`, `lead:delete` and `lead:read:all`.
 
@@ -74,6 +74,21 @@ Limits: status is up to 5 minutes behind; if Redis loses the stop point, the nex
 ## Not built yet
 
 - Campaigns and telemarketing reports.
+
+## Players are never handed out
+
+A number that is already registered on ChezaScore is not given to a telemarketer:
+
+- Taking numbers from the pool (`POST /leads/assign` with `takeUnassigned`, and the daily hand-out) skips registered numbers, and hands out numbers ChezaScore has already been asked about before ones it has not (`POOL_ORDER`).
+- Assigning chosen numbers to a person skips any that are registered; moving numbers back to the pool is always allowed.
+- An upload may still assign new numbers straight away, before they have been checked. When the check then finds a player whom nobody has rung yet, the number is marked already registered **and taken off that telemarketer's list**. Up to 300 numbers are looked up every five minutes, never-checked ones first.
+- `unassigned` in `GET /leads/summary` and in the hand-out settings counts only numbers that can be handed out.
+
+## Deposit amounts
+
+Besides the date of the first deposit, the amount of every successful deposit a credited player makes from that first deposit until the end of the watching window is kept in `lead_deposits`, one row per platform transaction id so nothing is counted twice. Sums come back as `depositAmount` (a string such as `"1500.00"`): per number on `GET /leads` and `GET /leads/:id`, for the caller's scope on `GET /leads/summary`, per telemarketer on `GET /leads/team`, and for the period on the performance endpoints. Players who were registered before the call are not counted.
+
+The first run after this was added reads back to the earliest number already marked as deposited, as far as one run reaches (about 15,000 transactions), to fill in amounts for those. Anything older stays "Not recorded".
 
 ## Daily hand-out
 

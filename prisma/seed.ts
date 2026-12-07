@@ -35,8 +35,9 @@ const permissionCatalog: Array<[string, string]> = [
   ['leave:read', 'View leave requests'],
   ['leave:create', 'Create leave requests'],
   ['leave:approve', 'Approve leave requests'],
-  ['attendance:read', 'View attendance'],
-  ['attendance:manage', 'Manage attendance'],
+  ['attendance:read', 'View the attendance register for your own department'],
+  ['attendance:read:all', "View every department's attendance"],
+  ['attendance:manage', 'Mark the attendance register'],
   ['organization:read', 'View organizations'],
   ['organization:manage', 'Manage organizations'],
   ['organization_member:read', 'View organization members'],
@@ -144,6 +145,9 @@ const rolePermissions: Record<string, string[]> = {
     // The operations review: how the telemarketers are doing.
     'telemarketing:report:read',
     'referral:read:all',
+    // Reads everyone's attendance; marking it is the supervisors' job.
+    'attendance:read',
+    'attendance:read:all',
     // Sees every ticket, but resolving them is for Tech, Support and Super Admin.
     'ticket:read',
     'ticket:read:all',
@@ -183,6 +187,9 @@ const rolePermissions: Record<string, string[]> = {
     'campaign:read',
     'campaign:manage',
     'telemarketing:report:read',
+    // Marks the morning register for the Telemarketers department.
+    'attendance:read',
+    'attendance:manage',
     'call_script:read',
     'referral:read',
     'referral:read:all',
