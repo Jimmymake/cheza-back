@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -162,6 +163,13 @@ export class ReferralsService {
     const owned = await this.prisma.referralLink.count({
       where: { organizationId, userId: user.userId },
     });
+    if (owned >= 1 && !this.mayHaveSeveral(user)) {
+      throw new ForbiddenException({
+        code: 'REFERRAL_ONE_LINK_ONLY',
+        message:
+          'You can have one link. Remove it to save a different one, or ask an admin to allow more.',
+      });
+    }
     if (owned >= MAX_LINKS_PER_PERSON) {
       throw new BadRequestException({
         code: 'REFERRAL_LINK_LIMIT',
@@ -189,6 +197,14 @@ export class ReferralsService {
     // Show today's sign-ups straight away instead of after the next check.
     await this.syncSignups();
     return this.mine(user);
+  }
+
+  /** More than one link needs `referral:multiple`. */
+  private mayHaveSeveral(user: AuthUser): boolean {
+    return (
+      user.roles.includes('SUPER_ADMIN') ||
+      user.permissions.includes('referral:multiple')
+    );
   }
 
   /**

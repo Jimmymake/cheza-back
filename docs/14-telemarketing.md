@@ -98,7 +98,7 @@ The first run after this was added reads back to the earliest number already mar
 
 ## Sign-up links
 
-Each person can save their own ChezaScore sign-up links (`…/register?ref=CODE`), one or several (up to 10), on their Profile page. Every link is counted on its own and the person's results are the sum. Code: `referrals.service.ts`, `referrals.controller.ts`.
+Each person can save their own ChezaScore sign-up links (`…/register?ref=CODE`), on their Profile page: one link, or up to 10 with the `referral:multiple` permission (`403 REFERRAL_ONE_LINK_ONLY` without it; no role has it by default, the Super Admin always does). Every link is counted on its own and the person's results are the sum. Code: `referrals.service.ts`, `referrals.controller.ts`.
 
 | Endpoint | Permission | What it does |
 |---|---|---|

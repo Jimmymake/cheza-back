@@ -64,6 +64,7 @@ const permissionCatalog: Array<[string, string]> = [
   ['call_script:read', 'View the call script'],
   ['referral:read', 'Have a ChezaScore sign-up link and see its results'],
   ['referral:read:all', "View everyone's sign-up links and results"],
+  ['referral:multiple', 'Have more than one ChezaScore sign-up link'],
   ['telemarketing:report:read', 'View telemarketer performance'],
   ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],

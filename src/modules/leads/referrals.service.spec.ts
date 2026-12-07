@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
 import { readReferrals, readTransactions } from './platform-records';
@@ -14,6 +15,11 @@ const telemarketer: AuthUser = {
   roles: ['TELEMARKETER'],
   permissions: ['referral:read'],
   requestId: 'request-1',
+};
+
+const several: AuthUser = {
+  ...telemarketer,
+  permissions: ['referral:read', 'referral:multiple'],
 };
 
 function createService() {
@@ -89,11 +95,21 @@ describe('referral links', () => {
     );
   });
 
+  it('allows only one link without the permission for more', async () => {
+    const { service, prisma, tx } = createService();
+    prisma.referralLink.count.mockResolvedValue(1);
+
+    await expect(
+      service.addMine('34A4P1VY', telemarketer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.referralLink.create).not.toHaveBeenCalled();
+  });
+
   it('adds a second link without touching the first', async () => {
     const { service, prisma, tx } = createService();
     prisma.referralLink.count.mockResolvedValue(1);
 
-    await service.addMine('34A4P1VY', telemarketer);
+    await service.addMine('34A4P1VY', several);
 
     expect(tx.referralLink.create).toHaveBeenCalledTimes(1);
     expect(tx.referralLink.delete).not.toHaveBeenCalled();
@@ -111,7 +127,7 @@ describe('referral links', () => {
     const full = createService();
     full.prisma.referralLink.count.mockResolvedValue(10);
     await expect(
-      full.service.addMine('34A4P1VY', telemarketer),
+      full.service.addMine('34A4P1VY', several),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(full.tx.referralLink.create).not.toHaveBeenCalled();
   });
