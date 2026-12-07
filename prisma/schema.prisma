@@ -698,14 +698,17 @@ model ReferralLink {
   code            String
   /// When the platform was last asked who signed up with the code.
   signupsSyncedAt DateTime?        @map("signups_synced_at")
+  /// When the transactions from before the link was saved had all been read
+  /// for its sign-ups. Null while that is still to do.
+  historyReadAt   DateTime?        @map("history_read_at")
   organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   signups         ReferralSignup[]
   createdAt       DateTime         @default(now()) @map("created_at")
   updatedAt       DateTime         @updatedAt @map("updated_at")
 
-  @@unique([organizationId, userId])
   @@unique([organizationId, code])
+  @@index([organizationId, userId])
   @@map("referral_links")
 }
 

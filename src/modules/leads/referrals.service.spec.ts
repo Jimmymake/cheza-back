@@ -1,4 +1,8 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { readReferrals, readTransactions } from './platform-records';
 import { ReferralsService, parseReferralCode } from './referrals.service';
 import { AuthUser } from '@/types/auth-user.interface';
@@ -15,13 +19,15 @@ const telemarketer: AuthUser = {
 function createService() {
   const tx = {
     referralLink: {
-      deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      delete: jest.fn().mockResolvedValue({}),
       create: jest.fn().mockResolvedValue({}),
     },
   };
   const prisma = {
     referralLink: {
       findUnique: jest.fn().mockResolvedValue(null),
+      findFirst: jest.fn().mockResolvedValue(null),
+      count: jest.fn().mockResolvedValue(0),
       findMany: jest.fn().mockResolvedValue([]),
       update: jest.fn().mockResolvedValue({}),
     },
@@ -71,7 +77,7 @@ describe('referral links', () => {
   it('saves a link the platform knows, in the platform spelling', async () => {
     const { service, tx, audit, platform } = createService();
 
-    await service.setMine('chezascore.com/register?ref=34a4p1vy', telemarketer);
+    await service.addMine('chezascore.com/register?ref=34a4p1vy', telemarketer);
 
     expect(platform.findReferralCodeOwner).toHaveBeenCalledWith('34a4p1vy');
     expect(tx.referralLink.create).toHaveBeenCalledWith({
@@ -83,11 +89,96 @@ describe('referral links', () => {
     );
   });
 
+  it('adds a second link without touching the first', async () => {
+    const { service, prisma, tx } = createService();
+    prisma.referralLink.count.mockResolvedValue(1);
+
+    await service.addMine('34A4P1VY', telemarketer);
+
+    expect(tx.referralLink.create).toHaveBeenCalledTimes(1);
+    expect(tx.referralLink.delete).not.toHaveBeenCalled();
+  });
+
+  it('refuses the same link twice, and more links than the limit', async () => {
+    const twice = createService();
+    twice.prisma.referralLink.findUnique.mockResolvedValue({
+      userId: 'user-tm',
+    });
+    await expect(
+      twice.service.addMine('34A4P1VY', telemarketer),
+    ).rejects.toBeInstanceOf(ConflictException);
+
+    const full = createService();
+    full.prisma.referralLink.count.mockResolvedValue(10);
+    await expect(
+      full.service.addMine('34A4P1VY', telemarketer),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(full.tx.referralLink.create).not.toHaveBeenCalled();
+  });
+
+  it('removes only a link that belongs to the caller', async () => {
+    const { service, prisma, tx, audit } = createService();
+    await expect(
+      service.removeMine('link-9', telemarketer),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    prisma.referralLink.findFirst.mockResolvedValue({
+      id: 'link-1',
+      code: '34A4P1VY',
+    });
+    await service.removeMine('link-1', telemarketer);
+
+    expect(prisma.referralLink.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: 'link-1', organizationId: 'org-1', userId: 'user-tm' },
+      }),
+    );
+    expect(tx.referralLink.delete).toHaveBeenCalledWith({
+      where: { id: 'link-1' },
+    });
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'referral.link_removed' }),
+      tx,
+    );
+  });
+
+  it('adds up every link a person has', async () => {
+    const { service, prisma } = createService();
+    const link = { createdAt: new Date(), signupsSyncedAt: null };
+    prisma.referralLink.findMany.mockResolvedValue([
+      { ...link, id: 'link-1', code: 'AAAA1111' },
+      { ...link, id: 'link-2', code: 'BBBB2222' },
+    ]);
+    const row = { depositCount: 1, withdrawals: '0', withdrawalCount: 0 };
+    prisma.$queryRaw.mockResolvedValue([
+      { ...row, linkId: 'link-1', signups: 3, depositors: 1, deposits: '500' },
+      {
+        ...row,
+        linkId: 'link-2',
+        signups: 2,
+        depositors: 1,
+        deposits: '250.5',
+      },
+    ]);
+
+    const mine = await service.mine(telemarketer);
+
+    expect(mine.links.map((item) => item.code)).toEqual([
+      'AAAA1111',
+      'BBBB2222',
+    ]);
+    expect(mine.stats).toMatchObject({
+      signups: 5,
+      depositors: 2,
+      deposits: '750.50',
+    });
+  });
+
   it('refuses a code the platform does not know, or one a colleague uses', async () => {
     const unknown = createService();
     unknown.platform.findReferralCodeOwner.mockResolvedValue({ users: [] });
     await expect(
-      unknown.service.setMine('ZZZZ9999', telemarketer),
+      unknown.service.addMine('ZZZZ9999', telemarketer),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     const taken = createService();
@@ -95,7 +186,7 @@ describe('referral links', () => {
       userId: 'user-other',
     });
     await expect(
-      taken.service.setMine('34A4P1VY', telemarketer),
+      taken.service.addMine('34A4P1VY', telemarketer),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(taken.tx.referralLink.create).not.toHaveBeenCalled();
   });
@@ -232,7 +323,7 @@ describe('referral links', () => {
     const { service } = createService();
 
     expect(await service.mine(telemarketer)).toEqual({
-      link: null,
+      links: [],
       stats: expect.objectContaining({ signups: 0, deposits: '0.00' }),
     });
   });

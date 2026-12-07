@@ -1,4 +1,13 @@
-import { Body, Controller, Get, Put } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  Post,
+  Put,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { RequirePermissions } from '@/common/decorators/require-permissions.decorator';
@@ -7,7 +16,7 @@ import { ReferralLinkDto } from './dto/lead.dto';
 import { ReferralsService } from './referrals.service';
 
 /**
- * ChezaScore sign-up links: a person saves their own, and the sign-ups,
+ * ChezaScore sign-up links: a person saves their own, one or several, and the sign-ups,
  * deposits and withdrawals it brings in are counted for them.
  */
 @ApiTags('referrals')
@@ -29,9 +38,26 @@ export class ReferralsController {
     return this.referrals.mine(user);
   }
 
+  /** Adds one more link; the ones already saved stay. */
+  @Post('me')
+  @RequirePermissions('referral:read')
+  addMine(@Body() dto: ReferralLinkDto, @CurrentUser() user: AuthUser) {
+    return this.referrals.addMine(dto.link, user);
+  }
+
+  /** The older way to save a link. It adds too, and replaces nothing. */
   @Put('me')
   @RequirePermissions('referral:read')
   setMine(@Body() dto: ReferralLinkDto, @CurrentUser() user: AuthUser) {
-    return this.referrals.setMine(dto.link, user);
+    return this.referrals.addMine(dto.link, user);
+  }
+
+  @Delete('me/:id')
+  @RequirePermissions('referral:read')
+  removeMine(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.referrals.removeMine(id, user);
   }
 }

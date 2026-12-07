@@ -33,7 +33,17 @@ const MAX_TRANSACTION_PAGES = 150;
  */
 const TRANSACTION_OVERLAP_MS = 2 * 60 * 60 * 1000;
 
+/**
+ * Reading the past for a newly saved sign-up link: pages per run, and how
+ * many pages to step back each time because new transactions push older ones
+ * down the list between runs.
+ */
+const HISTORY_PAGES_PER_RUN = 100;
+const HISTORY_OVERLAP_PAGES = 3;
+
 const LOCK_KEY = 'leads:tracking:lock';
+/** Where the reading of the past has got to: `{ links, page }`. */
+const HISTORY_KEY = 'leads:tracking:history';
 const CURSOR_KEY = 'leads:tracking:transactions-cursor';
 const LAST_RUN_KEY = 'leads:tracking:last-run';
 /** Set once the amounts of deposits found before amounts were kept have been looked for. */
@@ -149,7 +159,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
 
     const locked = await this.redis
       .getClient()
-      .set(LOCK_KEY, '1', 'EX', 240, 'NX');
+      .set(LOCK_KEY, '1', 'EX', 600, 'NX');
     if (!locked) return result;
 
     try {
@@ -162,6 +172,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       result.registered += links.credited;
       await this.checkRegistrations(result);
       await this.checkDeposits(result, links.since);
+      await this.readHistory(result);
       await this.redis.set(LAST_RUN_KEY, new Date().toISOString());
       if (result.registered || result.alreadyRegistered || result.deposited) {
         this.logger.log(
@@ -351,7 +362,64 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
   }
 
-  /** Marks the watched numbers these deposits belong to. Returns how many. */
+  /**
+   * A link saved today has players who signed up, paid in and took out long
+   * before: the usual reading only goes back a couple of hours, so those would
+   * never be counted. Until every such link is caught up, each run reads a
+   * stretch of older transactions, back to the earliest sign-up.
+   */
+  private async readHistory(result: TrackingResult): Promise<void> {
+    try {
+      const { linkIds, since } = await this.referrals.pendingHistory();
+      if (!linkIds.length) return;
+      if (!since) {
+        // Nobody has signed up through them: there is no past to read.
+        await this.referrals.markHistoryRead(linkIds);
+        return;
+      }
+
+      // A link added part-way through starts the reading again from the top.
+      const links = [...linkIds].sort().join(',');
+      const saved = JSON.parse(
+        (await this.redis.get(HISTORY_KEY)) ?? 'null',
+      ) as { links: string; page: number } | null;
+      let page =
+        saved?.links === links
+          ? Math.max(1, saved.page - HISTORY_OVERLAP_PAGES)
+          : 1;
+
+      const deposits: PlatformDeposit[] = [];
+      const movements: PlatformMovement[] = [];
+      let done = false;
+      for (let read = 0; read < HISTORY_PAGES_PER_RUN && !done; read++) {
+        const batch = readTransactions(
+          await this.platform.listTransactions(page, TRANSACTIONS_PER_PAGE),
+        );
+        deposits.push(...batch.deposits.filter((item) => item.at >= since));
+        movements.push(...batch.movements.filter((item) => item.at >= since));
+        // Newest first: the end of the list, or a page wholly before the
+        // first sign-up, means there is nothing older to find.
+        done =
+          batch.times.length === 0 || batch.times.every((time) => time < since);
+        if (!done) page++;
+      }
+
+      result.deposited += await this.applyDeposits(deposits);
+      await this.recordDepositAmounts(deposits);
+      await this.referrals.recordTransactions(movements);
+      if (done) {
+        await this.referrals.markHistoryRead(linkIds);
+        await this.redis.del(HISTORY_KEY);
+        this.logger.log('Older transactions of sign-up links are all read');
+      } else {
+        await this.redis.set(HISTORY_KEY, JSON.stringify({ links, page }));
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(`Older transactions could not be read: ${reason}`);
+    }
+  }
+
   /** Never stops the run: the number-by-number check still follows. */
   private async creditFromLinks(): Promise<{
     credited: number;

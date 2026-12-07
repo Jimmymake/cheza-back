@@ -3,6 +3,7 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
@@ -22,6 +23,7 @@ const SIGNUPS_PER_PAGE = 100;
 /** Days after registering through a link in which a deposit shows on the number. */
 const TRACKING_WINDOW_DAYS = 30;
 const MAX_SIGNUP_PAGES = 50;
+const MAX_LINKS_PER_PERSON = 10;
 
 export interface ReferralStats {
   signups: number;
@@ -41,6 +43,24 @@ const NOTHING: ReferralStats = {
   withdrawals: '0.00',
   withdrawalCount: 0,
 };
+
+/** Adds up the results of several links. */
+function sum(rows: ReferralStats[]): ReferralStats {
+  const money = (pick: (row: ReferralStats) => string) =>
+    rows
+      .reduce((total, row) => total.plus(pick(row)), new Prisma.Decimal(0))
+      .toFixed(2);
+  const count = (pick: (row: ReferralStats) => number) =>
+    rows.reduce((total, row) => total + pick(row), 0);
+  return {
+    signups: count((row) => row.signups),
+    depositors: count((row) => row.depositors),
+    deposits: money((row) => row.deposits),
+    depositCount: count((row) => row.depositCount),
+    withdrawals: money((row) => row.withdrawals),
+    withdrawalCount: count((row) => row.withdrawalCount),
+  };
+}
 
 /** Where the sign-up link points; the code is added to the end. */
 export function referralUrl(code: string): string {
@@ -68,7 +88,7 @@ export function parseReferralCode(input: string): string | null {
 }
 
 /**
- * Each telemarketer's own ChezaScore sign-up link. The platform is asked who
+ * Each telemarketer's own ChezaScore sign-up links (one or several). The platform is asked who
  * registered with the code; their deposits and withdrawals are picked out of
  * the transactions lead tracking already reads.
  */
@@ -82,26 +102,26 @@ export class ReferralsService {
     private readonly audit: AuditService,
   ) {}
 
-  /** The caller's own link and what it has brought in. */
+  /** The caller's own links, what each has brought in, and the sum. */
   async mine(user: AuthUser) {
-    const link = await this.prisma.referralLink.findUnique({
-      where: {
-        organizationId_userId: {
-          organizationId: user.organizationId,
-          userId: user.userId,
-        },
-      },
+    const links = await this.prisma.referralLink.findMany({
+      where: { organizationId: user.organizationId, userId: user.userId },
+      orderBy: { createdAt: 'asc' },
     });
-    if (!link) return { link: null, stats: NOTHING };
-    const stats = await this.stats([link.id]);
-    return {
-      link: this.present(link),
+    const stats = await this.stats(links.map((link) => link.id));
+    const rows = links.map((link) => ({
+      id: link.id,
+      ...this.present(link),
       stats: stats.get(link.id) ?? NOTHING,
-    };
+    }));
+    return { links: rows, stats: sum(rows.map((row) => row.stats)) };
   }
 
-  /** Saves the caller's link after checking the code exists on ChezaScore. */
-  async setMine(input: string, user: AuthUser) {
+  /**
+   * Adds one more link for the caller after checking the code exists on
+   * ChezaScore. The links already saved stay as they are.
+   */
+  async addMine(input: string, user: AuthUser) {
     const typed = parseReferralCode(input);
     if (!typed) {
       throw new BadRequestException({
@@ -126,42 +146,86 @@ export class ReferralsService {
       where: { organizationId_code: { organizationId, code } },
       select: { userId: true },
     });
-    if (taken && taken.userId !== user.userId) {
-      throw new ConflictException({
-        code: 'REFERRAL_CODE_TAKEN',
-        message: 'Someone else here already uses that referral code',
+    if (taken) {
+      throw new ConflictException(
+        taken.userId === user.userId
+          ? {
+              code: 'REFERRAL_LINK_EXISTS',
+              message: 'You have already added that link',
+            }
+          : {
+              code: 'REFERRAL_CODE_TAKEN',
+              message: 'Someone else here already uses that referral code',
+            },
+      );
+    }
+    const owned = await this.prisma.referralLink.count({
+      where: { organizationId, userId: user.userId },
+    });
+    if (owned >= MAX_LINKS_PER_PERSON) {
+      throw new BadRequestException({
+        code: 'REFERRAL_LINK_LIMIT',
+        message: `You can have at most ${MAX_LINKS_PER_PERSON} links. Remove one first.`,
       });
     }
 
-    if (!taken) {
-      await this.prisma.$transaction(async (tx) => {
-        // A different code is a different link: its sign-ups start again.
-        await tx.referralLink.deleteMany({
-          where: { organizationId, userId: user.userId },
-        });
-        await tx.referralLink.create({
-          data: { organizationId, userId: user.userId, code },
-        });
-        await this.audit.log(
-          {
-            organizationId,
-            actorId: user.userId,
-            action: 'referral.link_set',
-            category: 'referral',
-            targetType: 'referral_code',
-            targetId: code,
-            correlationId: user.requestId,
-          },
-          tx,
-        );
+    await this.prisma.$transaction(async (tx) => {
+      await tx.referralLink.create({
+        data: { organizationId, userId: user.userId, code },
       });
-      // Show today's sign-ups straight away instead of after the next check.
-      await this.syncSignups();
-    }
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: user.userId,
+          action: 'referral.link_set',
+          category: 'referral',
+          targetType: 'referral_code',
+          targetId: code,
+          correlationId: user.requestId,
+        },
+        tx,
+      );
+    });
+    // Show today's sign-ups straight away instead of after the next check.
+    await this.syncSignups();
     return this.mine(user);
   }
 
-  /** Everyone's links and results, with the company totals. */
+  /**
+   * Removes one of the caller's links with its sign-up and money counts.
+   * Numbers on the leads list already marked through it stay as they are.
+   */
+  async removeMine(linkId: string, user: AuthUser) {
+    const organizationId = user.organizationId;
+    const link = await this.prisma.referralLink.findFirst({
+      where: { id: linkId, organizationId, userId: user.userId },
+      select: { id: true, code: true },
+    });
+    if (!link) {
+      throw new NotFoundException({
+        code: 'REFERRAL_LINK_NOT_FOUND',
+        message: 'That link is not one of yours',
+      });
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.referralLink.delete({ where: { id: link.id } });
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: user.userId,
+          action: 'referral.link_removed',
+          category: 'referral',
+          targetType: 'referral_code',
+          targetId: link.code,
+          correlationId: user.requestId,
+        },
+        tx,
+      );
+    });
+    return this.mine(user);
+  }
+
+  /** One row per person with all their links added up, and the company totals. */
   async all(user: AuthUser) {
     const links = await this.prisma.referralLink.findMany({
       where: { organizationId: user.organizationId },
@@ -171,29 +235,30 @@ export class ReferralsService {
       orderBy: { createdAt: 'asc' },
     });
     const stats = await this.stats(links.map((link) => link.id));
-    const people = links.map((link) => ({
-      ...link.user,
-      ...this.present(link),
-      ...(stats.get(link.id) ?? NOTHING),
+    const byPerson = new Map<
+      string,
+      {
+        user: (typeof links)[number]['user'];
+        codes: string[];
+        stats: ReferralStats[];
+      }
+    >();
+    for (const link of links) {
+      const row = byPerson.get(link.userId) ?? {
+        user: link.user,
+        codes: [],
+        stats: [],
+      };
+      row.codes.push(link.code);
+      row.stats.push(stats.get(link.id) ?? NOTHING);
+      byPerson.set(link.userId, row);
+    }
+    const people = [...byPerson.values()].map((row) => ({
+      ...row.user,
+      codes: row.codes,
+      ...sum(row.stats),
     }));
-
-    const money = (pick: (row: ReferralStats) => string) =>
-      people
-        .reduce((total, row) => total.plus(pick(row)), new Prisma.Decimal(0))
-        .toFixed(2);
-    const count = (pick: (row: ReferralStats) => number) =>
-      people.reduce((total, row) => total + pick(row), 0);
-    return {
-      totals: {
-        signups: count((row) => row.signups),
-        depositors: count((row) => row.depositors),
-        deposits: money((row) => row.deposits),
-        depositCount: count((row) => row.depositCount),
-        withdrawals: money((row) => row.withdrawals),
-        withdrawalCount: count((row) => row.withdrawalCount),
-      } satisfies ReferralStats,
-      people,
-    };
+    return { totals: sum(people), people };
   }
 
   /**
@@ -300,6 +365,33 @@ export class ReferralsService {
     };
   }
 
+  /**
+   * Links whose players' older deposits and withdrawals have not been read
+   * yet, and the earliest sign-up among them: how far back to read.
+   */
+  async pendingHistory(): Promise<{ linkIds: string[]; since: Date | null }> {
+    const links = await this.prisma.referralLink.findMany({
+      // Not before the sign-ups themselves are known.
+      where: { historyReadAt: null, signupsSyncedAt: { not: null } },
+      select: { id: true },
+    });
+    const linkIds = links.map((link) => link.id);
+    if (!linkIds.length) return { linkIds, since: null };
+    const earliest = await this.prisma.referralSignup.aggregate({
+      where: { linkId: { in: linkIds } },
+      _min: { registeredAt: true },
+    });
+    return { linkIds, since: earliest._min.registeredAt };
+  }
+
+  async markHistoryRead(linkIds: string[]): Promise<void> {
+    if (!linkIds.length) return;
+    await this.prisma.referralLink.updateMany({
+      where: { id: { in: linkIds } },
+      data: { historyReadAt: new Date() },
+    });
+  }
+
   /** Keeps the deposits and withdrawals that belong to referred players. */
   async recordTransactions(movements: PlatformMovement[]): Promise<number> {
     if (!movements.length) return 0;
@@ -335,8 +427,11 @@ export class ReferralsService {
     code: string;
     createdAt: Date;
     signupsSyncedAt: Date | null;
+    historyReadAt: Date | null;
   }) {
     return {
+      /** False while older deposits and withdrawals are still being read. */
+      historyRead: link.historyReadAt !== null,
       code: link.code,
       url: referralUrl(link.code),
       addedAt: link.createdAt,

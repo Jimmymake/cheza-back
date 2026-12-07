@@ -98,19 +98,21 @@ The first run after this was added reads back to the earliest number already mar
 
 ## Sign-up links
 
-Each person can save their own ChezaScore sign-up link (`…/register?ref=CODE`) on their Profile page. Code: `referrals.service.ts`, `referrals.controller.ts`.
+Each person can save their own ChezaScore sign-up links (`…/register?ref=CODE`), one or several (up to 10), on their Profile page. Every link is counted on its own and the person's results are the sum. Code: `referrals.service.ts`, `referrals.controller.ts`.
 
 | Endpoint | Permission | What it does |
 |---|---|---|
-| `GET /referrals/me` | `referral:read` | The caller's link and its results |
-| `PUT /referrals/me` | `referral:read` | Saves the link (`link`: the whole URL or just the code). The code must exist on ChezaScore (`REFERRAL_CODE_NOT_FOUND`) and not be used by a colleague (`REFERRAL_CODE_TAKEN`). A different code replaces the old link and its counts |
-| `GET /referrals` | `referral:read:all` | Company totals and one row per person |
+| `GET /referrals/me` | `referral:read` | The caller's `links` (each with `id`, `code`, `url` and its own `stats`) and the summed `stats` |
+| `POST /referrals/me` | `referral:read` | Adds a link (`link`: the whole URL or just the code); the links already saved stay. The code must exist on ChezaScore (`REFERRAL_CODE_NOT_FOUND`), not be used by a colleague (`REFERRAL_CODE_TAKEN`) and not be saved already (`REFERRAL_LINK_EXISTS`); at most 10 per person (`REFERRAL_LINK_LIMIT`). `PUT` does the same, for older clients |
+| `DELETE /referrals/me/:id` | `referral:read` | Removes one of the caller's links and its sign-up and money counts. Numbers on the leads list already marked through it stay marked |
+| `GET /referrals` | `referral:read:all` | Company totals and one row per person, all their links added up (`codes` lists them) |
 
 Results are `signups`, `depositors` (referred players with at least one deposit), `deposits`, `depositCount`, `withdrawals`, `withdrawalCount`; money is a string summed by the server.
 
 How it is counted, inside the lead-tracking run every few minutes:
 
 - **Sign-ups**: `getAllUsers?search=<code>` is read for each link at most every ten minutes; players whose `referredByCode` is the code are kept in `referral_signups` by platform id only (no phone number or name).
+- **Money from before the link was saved**: the usual reading only goes back two hours, so a link saved today would show sign-ups but none of their earlier deposits. A link therefore starts with `history_read_at` empty, and each tracking run reads up to 100 more pages of older transactions (place kept in Redis under `leads:tracking:history`) until it reaches the earliest sign-up of the links still waiting; then `history_read_at` is set and the past is not read again. With the whole history (about 2,700 pages) that takes roughly two and a half hours. Adding another link meanwhile starts the reading again from the newest page. `GET /referrals/me` shows `historyRead: false` on a link until it is done.
 - **Money**: the same transaction pages lead tracking reads are checked for successful `deposit` and `withdrawal` rows whose `userID` is a referred player. Each is stored once in `referral_transactions` by the platform's transaction id, so re-reading never counts twice.
 - Transactions are only seen from about when the link is added: the platform cannot be asked for one player's history, and the whole feed is too long to read back.
 

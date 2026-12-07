@@ -69,6 +69,8 @@ function createService(options: {
   const referrals = {
     syncSignups: jest.fn().mockResolvedValue(0),
     recordTransactions: jest.fn().mockResolvedValue(0),
+    pendingHistory: jest.fn().mockResolvedValue({ linkIds: [], since: null }),
+    markHistoryRead: jest.fn().mockResolvedValue(undefined),
     creditLeads: jest.fn().mockResolvedValue({
       credited: options.linkCredits ?? 0,
       since: options.linkedSince ?? null,
@@ -312,6 +314,78 @@ describe('LeadTrackingService', () => {
     expect(referrals.creditLeads.mock.invocationCallOrder[0]).toBeLessThan(
       platform.findUserByPhone.mock.invocationCallOrder[0],
     );
+  });
+
+  describe('a newly saved sign-up link', () => {
+    const since = new Date('2026-10-01T00:00:00Z');
+    const row = (id: string, createdAt: string) => ({
+      _id: id,
+      userID: 'p1',
+      phone: '0700000001',
+      type: 'deposit',
+      status: 'success',
+      amount: '100',
+      createdAt,
+    });
+    const pages: Record<number, unknown[]> = {
+      1: [row('t1', '2026-12-07T08:00:00Z')],
+      2: [row('t2', '2026-11-01T08:00:00Z')],
+      3: [row('t3', '2026-09-01T08:00:00Z')],
+    };
+
+    it('reads older transactions back to the first sign-up, then stops for good', async () => {
+      const { service, platform, referrals, store } = createService({});
+      referrals.pendingHistory.mockResolvedValue({
+        linkIds: ['link-1'],
+        since,
+      });
+      platform.listTransactions.mockReset();
+      platform.listTransactions.mockImplementation(async (page: number) => ({
+        transactions: pages[page] ?? [],
+      }));
+
+      await service.run();
+
+      const history = referrals.recordTransactions.mock.calls.at(-1)![0];
+      expect(history.map((item: { id: string }) => item.id)).toEqual([
+        't1',
+        't2',
+      ]);
+      expect(referrals.markHistoryRead).toHaveBeenCalledWith(['link-1']);
+      expect(store.has('leads:tracking:history')).toBe(false);
+    });
+
+    it('carries on next run from where it stopped when the past is long', async () => {
+      const { service, platform, referrals, store } = createService({});
+      referrals.pendingHistory.mockResolvedValue({
+        linkIds: ['link-1'],
+        since,
+      });
+      platform.listTransactions.mockReset();
+      platform.listTransactions.mockResolvedValue({
+        transactions: [row('t1', '2026-12-07T08:00:00Z')],
+      });
+
+      await service.run();
+
+      expect(referrals.markHistoryRead).not.toHaveBeenCalled();
+      expect(JSON.parse(store.get('leads:tracking:history')!)).toEqual({
+        links: 'link-1',
+        page: 101,
+      });
+    });
+
+    it('has nothing to read when nobody signed up through it', async () => {
+      const { service, referrals } = createService({});
+      referrals.pendingHistory.mockResolvedValue({
+        linkIds: ['link-1'],
+        since: null,
+      });
+
+      await service.run();
+
+      expect(referrals.markHistoryRead).toHaveBeenCalledWith(['link-1']);
+    });
   });
 
   it('ignores a deposit made before the first call', async () => {
