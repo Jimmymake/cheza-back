@@ -556,6 +556,9 @@ model Lead {
   depositedAt       DateTime?        @map("deposited_at")
   /// The telemarketer whose call the registration is counted for.
   creditedToId      String?          @map("credited_to_id") @db.Uuid
+  /// True when the player registered through the credited person's own
+  /// sign-up link. That is proof enough: no call or window is needed.
+  viaReferral       Boolean          @default(false) @map("via_referral")
   platformCheckedAt DateTime?        @map("platform_checked_at")
   createdById       String           @map("created_by") @db.Uuid
   organization      Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -712,6 +715,8 @@ model ReferralSignup {
   id             String                @id @default(uuid()) @db.Uuid
   linkId         String                @map("link_id") @db.Uuid
   platformUserId String                @map("platform_user_id")
+  /// Digits with country code, to find the same person among the leads.
+  phone          String?
   registeredAt   DateTime              @map("registered_at")
   link           ReferralLink          @relation(fields: [linkId], references: [id], onDelete: Cascade)
   transactions   ReferralTransaction[]
@@ -719,6 +724,7 @@ model ReferralSignup {
 
   @@unique([linkId, platformUserId])
   @@index([platformUserId])
+  @@index([phone])
   @@map("referral_signups")
 }
 

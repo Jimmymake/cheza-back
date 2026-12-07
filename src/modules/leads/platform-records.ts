@@ -29,6 +29,8 @@ export interface PlatformMovement {
 export interface PlatformReferral {
   userId: string;
   registeredAt: Date;
+  /** In stored form (254712345678), when the platform sent a usable number. */
+  phone: string | null;
 }
 
 function date(value: unknown): Date | null {
@@ -133,7 +135,11 @@ export function readReferrals(
       typeof user.referredByCode === 'string' &&
       user.referredByCode.toUpperCase() === code.toUpperCase()
     ) {
-      found.push({ userId: user._id, registeredAt });
+      found.push({
+        userId: user._id,
+        registeredAt,
+        phone: normalizePhone(user.phone) ?? null,
+      });
     }
   }
   return found;

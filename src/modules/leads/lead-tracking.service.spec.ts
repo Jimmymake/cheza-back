@@ -13,6 +13,10 @@ function createService(options: {
   depositLeads?: unknown[];
   /** Numbers already marked as deposited, for keeping amounts. */
   pricedLeads?: unknown[];
+  /** Numbers the sign-up links marked as registered in this run. */
+  linkCredits?: number;
+  /** Earliest sign-up among them. */
+  linkedSince?: Date;
   users?: unknown[];
   transactions?: unknown[];
   firstCall?: { calledAt: Date } | null;
@@ -65,6 +69,10 @@ function createService(options: {
   const referrals = {
     syncSignups: jest.fn().mockResolvedValue(0),
     recordTransactions: jest.fn().mockResolvedValue(0),
+    creditLeads: jest.fn().mockResolvedValue({
+      credited: options.linkCredits ?? 0,
+      since: options.linkedSince ?? null,
+    }),
   };
   const service = new LeadTrackingService(
     prisma as never,
@@ -72,7 +80,7 @@ function createService(options: {
     platform as never,
     referrals as never,
   );
-  return { service, prisma, platform, store };
+  return { service, prisma, platform, store, referrals };
 }
 
 const lead = {
@@ -292,6 +300,20 @@ describe('LeadTrackingService', () => {
     });
   });
 
+  it('checks sign-up links before looking numbers up one by one', async () => {
+    const { service, platform, referrals } = createService({
+      leads: [lead],
+      linkCredits: 2,
+    });
+
+    const result = await service.run();
+
+    expect(result.registered).toBe(2);
+    expect(referrals.creditLeads.mock.invocationCallOrder[0]).toBeLessThan(
+      platform.findUserByPhone.mock.invocationCallOrder[0],
+    );
+  });
+
   it('ignores a deposit made before the first call', async () => {
     const { service, prisma } = createService({
       depositLeads: [
@@ -311,6 +333,37 @@ describe('LeadTrackingService', () => {
 
     expect(result.deposited).toBe(0);
     expect(prisma.lead.update).not.toHaveBeenCalled();
+  });
+
+  it('counts that deposit when the player came through a sign-up link', async () => {
+    const registeredAt = new Date('2026-12-01T08:00:00Z');
+    const { service, prisma } = createService({
+      depositLeads: [{ ...lead, registeredAt }],
+      linkCredits: 1,
+      linkedSince: registeredAt,
+      transactions: [
+        {
+          phone: '0712345678',
+          type: 'deposit',
+          status: 'success',
+          createdAt: '2026-12-01T09:59:00Z',
+        },
+      ],
+    });
+    prisma.lead.findUnique.mockResolvedValue({
+      creditedToId: 'user-1',
+      viaReferral: true,
+      registeredAt,
+    });
+
+    const result = await service.run();
+
+    expect(result).toMatchObject({ registered: 1, deposited: 1 });
+    expect(prisma.lead.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ creditedToId: 'user-1' }),
+      }),
+    );
   });
 });
 

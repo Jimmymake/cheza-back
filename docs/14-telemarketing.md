@@ -54,6 +54,8 @@ Who can be given numbers: anyone holding `TELEMARKETER` or `TELEMARKETER_LEAD` i
 
 **Registration.** A number is looked up with `GET /user/getAllUsers?search=<phone>`; the player's `createdAt` is the registration date.
 
+**The sign-up link comes first.** Each run starts with the telemarketers' own ChezaScore links (see Sign-up links): every player who registered through a link is read, with their number, into `referral_signups`. Any number on the leads list that belongs to such a player is marked registered at the player's sign-up time, credited to the owner of the link and flagged `via_referral = true`, whether or not it was ever called and whoever it is assigned to. Its window runs 30 days from the sign-up, and deposits count from the sign-up instead of from the first call (the run that finds the player reads transactions back to that sign-up). A registration already credited to another telemarketer is left as it is. Only after that are the remaining numbers looked up one by one, as below; that is the fallback for telemarketers without a link and for players who registered without one.
+
 | Case | Result |
 |---|---|
 | No player | Only `platform_checked_at` is updated |

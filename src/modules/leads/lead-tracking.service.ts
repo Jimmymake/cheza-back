@@ -154,10 +154,14 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
 
     try {
       result.ran = true;
-      await this.checkRegistrations(result);
-      // Before the transactions, so a new sign-up's first deposit is counted.
+      // A telemarketer's own sign-up link comes first: whoever registered
+      // through it is theirs. Looking numbers up one by one is the fallback
+      // for everyone else.
       await this.referrals.syncSignups();
-      await this.checkDeposits(result);
+      const links = await this.creditFromLinks();
+      result.registered += links.credited;
+      await this.checkRegistrations(result);
+      await this.checkDeposits(result, links.since);
       await this.redis.set(LAST_RUN_KEY, new Date().toISOString());
       if (result.registered || result.alreadyRegistered || result.deposited) {
         this.logger.log(
@@ -273,7 +277,10 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Reads the newest transactions and marks watched numbers that deposited. */
-  private async checkDeposits(result: TrackingResult): Promise<void> {
+  private async checkDeposits(
+    result: TrackingResult,
+    linkedSince: Date | null = null,
+  ): Promise<void> {
     const cursor = await this.redis.get(CURSOR_KEY);
     let stopAt: Date;
     if (cursor) {
@@ -287,6 +294,10 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       });
       stopAt = oldest?.calledAt ?? new Date();
     }
+
+    // Players just found through a sign-up link may have paid in before this
+    // run's usual reach: read back to the earliest of their sign-ups.
+    if (linkedSince && linkedSince < stopAt) stopAt = linkedSince;
 
     // Once: numbers marked as deposited before amounts were kept have no
     // amount yet, so read back as far as the earliest of them (as far as one
@@ -341,6 +352,22 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Marks the watched numbers these deposits belong to. Returns how many. */
+  /** Never stops the run: the number-by-number check still follows. */
+  private async creditFromLinks(): Promise<{
+    credited: number;
+    since: Date | null;
+  }> {
+    try {
+      return await this.referrals.creditLeads();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(
+        `Sign-up links could not be matched to numbers: ${reason}`,
+      );
+      return { credited: 0, since: null };
+    }
+  }
+
   /**
    * Keeps the amount of every deposit a credited player made from their first
    * counted deposit until the end of the watching window.
@@ -433,21 +460,26 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
         orderBy: { calledAt: 'asc' },
         select: { calledAt: true },
       });
+      // Through a link, anything after the registration counts; otherwise
+      // only what follows the first call.
+      const current = await this.prisma.lead.findUnique({
+        where: { id: lead.id },
+        select: { creditedToId: true, viaReferral: true, registeredAt: true },
+      });
+      const from = current?.viaReferral
+        ? current.registeredAt
+        : (firstCall?.calledAt ?? null);
       const qualifying = deposits
         .filter(
           (deposit) =>
             deposit.phone === lead.phone &&
-            firstCall !== null &&
-            deposit.at >= firstCall.calledAt &&
+            from !== null &&
+            deposit.at >= from &&
             deposit.at <= lead.trackingUntil!,
         )
         .sort((a, b) => a.at.getTime() - b.at.getTime())[0];
       if (!qualifying) continue;
 
-      const current = await this.prisma.lead.findUnique({
-        where: { id: lead.id },
-        select: { creditedToId: true },
-      });
       await this.prisma.lead.update({
         where: { id: lead.id },
         data: {

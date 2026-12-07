@@ -19,6 +19,8 @@ const CODE = /^[A-Za-z0-9]{4,32}$/;
 /** How often the platform is asked again who signed up with a code. */
 const SIGNUPS_EVERY_MS = 10 * 60 * 1000;
 const SIGNUPS_PER_PAGE = 100;
+/** Days after registering through a link in which a deposit shows on the number. */
+const TRACKING_WINDOW_DAYS = 30;
 const MAX_SIGNUP_PAGES = 50;
 
 export interface ReferralStats {
@@ -230,11 +232,24 @@ export class ReferralsService {
               data: referrals.map((referral) => ({
                 linkId: link.id,
                 platformUserId: referral.userId,
+                phone: referral.phone,
                 registeredAt: referral.registeredAt,
               })),
               skipDuplicates: true,
             });
             added += created.count;
+            // Sign-ups stored before numbers were kept get theirs now.
+            for (const referral of referrals) {
+              if (!referral.phone) continue;
+              await this.prisma.referralSignup.updateMany({
+                where: {
+                  linkId: link.id,
+                  platformUserId: referral.userId,
+                  phone: null,
+                },
+                data: { phone: referral.phone },
+              });
+            }
           }
           if (!Array.isArray(listed) || listed.length < SIGNUPS_PER_PAGE) break;
         }
@@ -248,6 +263,41 @@ export class ReferralsService {
       }
     }
     return added;
+  }
+
+  /**
+   * The link comes first: a number on the leads list whose owner registered
+   * through someone's link is marked registered and counted for that person,
+   * whether or not it was called. A registration already counted for another
+   * telemarketer is left alone. Returns how many numbers were updated and the
+   * earliest of their sign-ups, so deposits can be read back that far.
+   */
+  async creditLeads(): Promise<{ credited: number; since: Date | null }> {
+    const rows = await this.prisma.$queryRaw<{ registered_at: Date }[]>`
+      UPDATE leads l
+      SET registered_at = s.registered_at,
+          already_registered = false,
+          credited_to_id = k.user_id,
+          via_referral = true,
+          tracking_until = COALESCE(
+            l.tracking_until,
+            s.registered_at + (${TRACKING_WINDOW_DAYS} * interval '1 day')
+          ),
+          platform_checked_at = now(),
+          updated_at = now()
+      FROM referral_signups s
+      JOIN referral_links k ON k.id = s.link_id
+      WHERE l.organization_id = k.organization_id
+        AND l.phone = s.phone
+        AND l.deleted_at IS NULL
+        AND l.via_referral = false
+        AND (l.credited_to_id IS NULL OR l.credited_to_id = k.user_id)
+      RETURNING l.registered_at`;
+    const times = rows.map((row) => new Date(row.registered_at).getTime());
+    return {
+      credited: rows.length,
+      since: times.length > 0 ? new Date(Math.min(...times)) : null,
+    };
   }
 
   /** Keeps the deposits and withdrawals that belong to referred players. */

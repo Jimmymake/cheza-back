@@ -197,6 +197,37 @@ describe('referral links', () => {
     });
   });
 
+  it("keeps the player's number so the same person can be found among the leads", () => {
+    const [referral] = readReferrals(
+      {
+        users: [
+          {
+            _id: 'p1',
+            phone: '0712345678',
+            createdAt: '2026-12-01T08:00:00Z',
+            referredByCode: '34A4P1VY',
+          },
+        ],
+      },
+      '34A4P1VY',
+    );
+
+    expect(referral.phone).toBe('254712345678');
+  });
+
+  it('marks the leads that registered through a link, in one update', async () => {
+    const { service, prisma } = createService();
+    prisma.$queryRaw.mockResolvedValueOnce([
+      { registered_at: new Date('2026-12-03T08:00:00Z') },
+      { registered_at: new Date('2026-12-01T08:00:00Z') },
+    ]);
+
+    expect(await service.creditLeads()).toEqual({
+      credited: 2,
+      since: new Date('2026-12-01T08:00:00Z'),
+    });
+  });
+
   it('shows nothing, not an error, before a link is saved', async () => {
     const { service } = createService();
 
