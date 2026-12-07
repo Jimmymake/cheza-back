@@ -52,14 +52,17 @@ const permissionCatalog: Array<[string, string]> = [
   ['lead:create', 'Create leads'],
   ['lead:update', 'Update leads'],
   ['lead:delete', 'Delete leads'],
+  ['lead:delete:all', 'Delete many leads at once, or all of them'],
   ['lead:assign', 'Assign leads'],
-  ['lead:read:all', 'View every telemarketer\'s leads'],
+  ['lead:read:all', "View every telemarketer's leads"],
   ['call:read', 'View calls'],
   ['call:create', 'Record calls'],
-  ['call:read:all', 'View every telemarketer\'s calls'],
+  ['call:read:all', "View every telemarketer's calls"],
   ['campaign:read', 'View campaigns'],
   ['campaign:manage', 'Manage campaigns'],
   ['call_script:read', 'View the call script'],
+  ['referral:read', 'Have a ChezaScore sign-up link and see its results'],
+  ['referral:read:all', "View everyone's sign-up links and results"],
   ['telemarketing:report:read', 'View telemarketer performance'],
   ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],
@@ -92,15 +95,31 @@ const permissionCatalog: Array<[string, string]> = [
 
 const roles: Array<[string, RoleScope, string]> = [
   ['SUPER_ADMIN', RoleScope.GLOBAL, 'Full system control across organizations'],
-  ['FINANCE', RoleScope.ORGANIZATION, 'Finance and payroll within an organization'],
-  ['TELEMARKETER', RoleScope.ORGANIZATION, 'Own leads and calls within an organization'],
+  [
+    'FINANCE',
+    RoleScope.ORGANIZATION,
+    'Finance and payroll within an organization',
+  ],
+  [
+    'TELEMARKETER',
+    RoleScope.ORGANIZATION,
+    'Own leads and calls within an organization',
+  ],
   [
     'TELEMARKETER_LEAD',
     RoleScope.ORGANIZATION,
     'Head of telemarketers: oversees the whole team within an organization',
   ],
-  ['SUPPORT', RoleScope.ORGANIZATION, 'Tickets and support within an organization'],
-  ['TECH', RoleScope.ORGANIZATION, 'Devices, assets, and security within an organization'],
+  [
+    'SUPPORT',
+    RoleScope.ORGANIZATION,
+    'Tickets and support within an organization',
+  ],
+  [
+    'TECH',
+    RoleScope.ORGANIZATION,
+    'Devices, assets, and security within an organization',
+  ],
 ];
 
 // What Telemarketers, their lead, Support and Tech all start with. None of
@@ -124,6 +143,7 @@ const rolePermissions: Record<string, string[]> = {
     'finance:report:export',
     // The operations review: how the telemarketers are doing.
     'telemarketing:report:read',
+    'referral:read:all',
     // Sees every ticket, but resolving them is for Tech, Support and Super Admin.
     'ticket:read',
     'ticket:read:all',
@@ -138,6 +158,7 @@ const rolePermissions: Record<string, string[]> = {
     'call:create',
     'campaign:read',
     'call_script:read',
+    'referral:read',
     'player:read',
     // Raise a ticket for a player and follow it; they see only their own.
     'ticket:read',
@@ -163,6 +184,8 @@ const rolePermissions: Record<string, string[]> = {
     'campaign:manage',
     'telemarketing:report:read',
     'call_script:read',
+    'referral:read',
+    'referral:read:all',
     'player:read',
     // Raises tickets and sees everyone's, to follow the team's issues.
     'ticket:read',
@@ -252,7 +275,8 @@ async function main() {
   }
 
   const slug = process.env.DEFAULT_ORGANIZATION_SLUG ?? 'cheza';
-  const organizationName = process.env.DEFAULT_ORGANIZATION_NAME ?? 'ChezaScore';
+  const organizationName =
+    process.env.DEFAULT_ORGANIZATION_NAME ?? 'ChezaScore';
 
   const organization = await prisma.organization.upsert({
     where: { slug },
@@ -305,7 +329,9 @@ async function main() {
 
   // Every organization gets the fixed departments. A department that already
   // exists under a different spelling ("FINANCE") is renamed, not duplicated.
-  for (const org of await prisma.organization.findMany({ select: { id: true } })) {
+  for (const org of await prisma.organization.findMany({
+    select: { id: true },
+  })) {
     for (const name of DEFAULT_DEPARTMENTS) {
       const existing = await prisma.department.findFirst({
         where: {
@@ -368,7 +394,11 @@ async function main() {
         });
         for (const holder of holders) {
           if (!roleId || !holder.userId) continue;
-          const where = { organizationId: org.id, userId: holder.userId, roleId };
+          const where = {
+            organizationId: org.id,
+            userId: holder.userId,
+            roleId,
+          };
           if (!(await prisma.userRole.findFirst({ where }))) {
             await prisma.userRole.create({ data: where });
           }

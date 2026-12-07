@@ -12,6 +12,22 @@ export interface PlatformDeposit {
   at: Date;
 }
 
+/** Money a player moved, as the referral totals need it. */
+export interface PlatformMovement {
+  id: string;
+  userId: string;
+  type: 'DEPOSIT' | 'WITHDRAWAL';
+  /** As the platform sends it: "500" or "500.00". */
+  amount: string;
+  at: Date;
+}
+
+/** A player listed under a referral code. */
+export interface PlatformReferral {
+  userId: string;
+  registeredAt: Date;
+}
+
 function date(value: unknown): Date | null {
   if (typeof value !== 'string') return null;
   const parsed = new Date(value);
@@ -45,12 +61,15 @@ export function findPlayer(
  */
 export function readTransactions(reply: unknown): {
   deposits: PlatformDeposit[];
+  /** Every successful deposit and withdrawal on the page, whoever made it. */
+  movements: PlatformMovement[];
   times: Date[];
 } {
   const rows = (reply as { transactions?: unknown } | null)?.transactions;
   const deposits: PlatformDeposit[] = [];
+  const movements: PlatformMovement[] = [];
   const times: Date[] = [];
-  if (!Array.isArray(rows)) return { deposits, times };
+  if (!Array.isArray(rows)) return { deposits, movements, times };
 
   for (const row of rows as Array<Record<string, unknown>>) {
     const at = date(row?.createdAt);
@@ -60,11 +79,68 @@ export function readTransactions(reply: unknown): {
     if (phone && row.type === 'deposit' && row.status === 'success') {
       deposits.push({ phone, at });
     }
+    const amount = Number(row.amount);
+    if (
+      row.status === 'success' &&
+      (row.type === 'deposit' || row.type === 'withdrawal') &&
+      typeof row._id === 'string' &&
+      typeof row.userID === 'string' &&
+      Number.isFinite(amount) &&
+      amount > 0
+    ) {
+      movements.push({
+        id: row._id,
+        userId: row.userID,
+        type: row.type === 'deposit' ? 'DEPOSIT' : 'WITHDRAWAL',
+        amount: amount.toFixed(2),
+        at,
+      });
+    }
   }
-  return { deposits, times };
+  return { deposits, movements, times };
 }
 
 /** 254712345678 -> 0712345678, the form the platform stores. */
 export function toPlatformPhone(phone: string): string {
   return /^254\d{9}$/.test(phone) ? `0${phone.slice(3)}` : phone;
+}
+
+/**
+ * Players on a `getAllUsers?search=<code>` page who signed up with exactly
+ * this referral code. The search is loose, so the code is compared again.
+ */
+export function readReferrals(
+  reply: unknown,
+  code: string,
+): PlatformReferral[] {
+  const users = (reply as { users?: unknown } | null)?.users;
+  if (!Array.isArray(users)) return [];
+  const found: PlatformReferral[] = [];
+  for (const user of users as Array<Record<string, unknown>>) {
+    const registeredAt = date(user?.createdAt);
+    if (
+      registeredAt &&
+      typeof user._id === 'string' &&
+      typeof user.referredByCode === 'string' &&
+      user.referredByCode.toUpperCase() === code.toUpperCase()
+    ) {
+      found.push({ userId: user._id, registeredAt });
+    }
+  }
+  return found;
+}
+
+/** The code's spelling on the platform, or null when nobody owns it. */
+export function readCodeOwner(reply: unknown, code: string): string | null {
+  const users = (reply as { users?: unknown } | null)?.users;
+  if (!Array.isArray(users)) return null;
+  for (const user of users as Array<Record<string, unknown>>) {
+    if (
+      typeof user?.referralCode === 'string' &&
+      user.referralCode.toUpperCase() === code.toUpperCase()
+    ) {
+      return user.referralCode;
+    }
+  }
+  return null;
 }

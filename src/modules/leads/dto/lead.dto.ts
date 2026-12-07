@@ -187,3 +187,25 @@ export class LeadScheduleDto {
   @IsIn(['ADD', 'TOP_UP'])
   mode!: 'ADD' | 'TOP_UP';
 }
+
+export class ReferralLinkDto {
+  /** The whole ChezaScore link, or just its code. */
+  @IsString()
+  @MaxLength(300)
+  link!: string;
+}
+
+/** Removes many numbers at once: the ones listed, or every number in the company. */
+export class DeleteLeadsDto {
+  @ValidateIf((dto: DeleteLeadsDto) => dto.all !== true)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_ASSIGN_ROWS)
+  @IsUUID(undefined, { each: true })
+  leadIds?: string[];
+
+  /** True removes every number, whoever holds it. */
+  @IsOptional()
+  @IsBoolean()
+  all?: boolean;
+}

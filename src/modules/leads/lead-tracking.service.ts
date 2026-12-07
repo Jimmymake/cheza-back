@@ -6,11 +6,13 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PlatformService } from '@/modules/platform/platform.service';
+import { ReferralsService } from './referrals.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { RedisService } from '@/redis/redis.service';
 import {
   PlatformDeposit,
   findPlayer,
+  PlatformMovement,
   readTransactions,
   toPlatformPhone,
 } from './platform-records';
@@ -72,6 +74,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly platform: PlatformService,
+    private readonly referrals: ReferralsService,
   ) {}
 
   onModuleInit(): void {
@@ -122,6 +125,8 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     try {
       result.ran = true;
       await this.checkRegistrations(result);
+      // Before the transactions, so a new sign-up's first deposit is counted.
+      await this.referrals.syncSignups();
       await this.checkDeposits(result);
       await this.redis.set(LAST_RUN_KEY, new Date().toISOString());
       if (result.registered || result.alreadyRegistered || result.deposited) {
@@ -249,6 +254,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     }
 
     const deposits: PlatformDeposit[] = [];
+    const movements: PlatformMovement[] = [];
     let newest: Date | undefined;
     let page = 1;
     for (; page <= MAX_TRANSACTION_PAGES; page++) {
@@ -262,6 +268,9 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       deposits.push(
         ...batch.deposits.filter((deposit) => deposit.at >= stopAt),
       );
+      movements.push(
+        ...batch.movements.filter((movement) => movement.at >= stopAt),
+      );
       // Newest first: once a whole page is older than the stop point, so is the rest.
       if (batch.times.every((time) => time < stopAt)) break;
     }
@@ -272,6 +281,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     }
 
     result.deposited += await this.applyDeposits(deposits);
+    await this.referrals.recordTransactions(movements);
     if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
   }
 

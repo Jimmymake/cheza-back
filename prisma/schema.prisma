@@ -94,6 +94,7 @@ model Organization {
   payrollItems       PayrollItem[]
   leads              Lead[]
   tickets            Ticket[]
+  referralLinks      ReferralLink[]
   createdAt          DateTime            @default(now()) @map("created_at")
   updatedAt          DateTime            @updatedAt @map("updated_at")
 
@@ -150,6 +151,7 @@ model User {
   leadAssignmentsFrom  LeadAssignment[]   @relation("LeadAssignmentFrom")
   leadAssignmentsTo    LeadAssignment[]   @relation("LeadAssignmentTo")
   leadAssignmentsMade  LeadAssignment[]   @relation("LeadAssignmentBy")
+  referralLinks        ReferralLink[]
   ticketsRaised        Ticket[]           @relation("TicketCreatedBy")
   ticketsAssigned      Ticket[]           @relation("TicketAssignedTo")
   ticketComments       TicketComment[]    @relation("TicketCommentAuthor")
@@ -678,4 +680,63 @@ model TicketComment {
 
   @@index([ticketId, createdAt])
   @@map("ticket_comments")
+}
+
+// A staff member's own ChezaScore sign-up link (…/register?ref=CODE). Players
+// who register through it, and their deposits and withdrawals, are counted
+// for that person.
+model ReferralLink {
+  id              String           @id @default(uuid()) @db.Uuid
+  organizationId  String           @map("organization_id") @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  /// The platform referral code, as the platform writes it.
+  code            String
+  /// When the platform was last asked who signed up with the code.
+  signupsSyncedAt DateTime?        @map("signups_synced_at")
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  signups         ReferralSignup[]
+  createdAt       DateTime         @default(now()) @map("created_at")
+  updatedAt       DateTime         @updatedAt @map("updated_at")
+
+  @@unique([organizationId, userId])
+  @@unique([organizationId, code])
+  @@map("referral_links")
+}
+
+// A platform player who registered through a referral link. Only the
+// platform's id is kept, not the player's phone number or name.
+model ReferralSignup {
+  id             String                @id @default(uuid()) @db.Uuid
+  linkId         String                @map("link_id") @db.Uuid
+  platformUserId String                @map("platform_user_id")
+  registeredAt   DateTime              @map("registered_at")
+  link           ReferralLink          @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  transactions   ReferralTransaction[]
+  createdAt      DateTime              @default(now()) @map("created_at")
+
+  @@unique([linkId, platformUserId])
+  @@index([platformUserId])
+  @@map("referral_signups")
+}
+
+enum ReferralTransactionType {
+  DEPOSIT
+  WITHDRAWAL
+}
+
+// A successful deposit or withdrawal by a referred player. One row per
+// platform transaction, so reading the same one twice never counts twice.
+model ReferralTransaction {
+  id                    String                  @id @default(uuid()) @db.Uuid
+  signupId              String                  @map("signup_id") @db.Uuid
+  platformTransactionId String                  @map("platform_transaction_id")
+  type                  ReferralTransactionType
+  amount                Decimal                 @db.Decimal(14, 2)
+  occurredAt            DateTime                @map("occurred_at")
+  signup                ReferralSignup          @relation(fields: [signupId], references: [id], onDelete: Cascade)
+  createdAt             DateTime                @default(now()) @map("created_at")
+
+  @@unique([signupId, platformTransactionId])
+  @@map("referral_transactions")
 }

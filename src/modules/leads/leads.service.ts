@@ -10,6 +10,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import {
   AssignLeadsDto,
+  DeleteLeadsDto,
   ImportLeadsDto,
   LeadQueryDto,
   LogCallDto,
@@ -509,6 +510,42 @@ export class LeadsService {
       );
     });
     return { message: 'Number removed' };
+  }
+
+  /**
+   * Takes many numbers off the list at once: the ones named, or all of them.
+   * Like removing one, a number uploaded again comes back with its history.
+   */
+  async removeMany(dto: DeleteLeadsDto, user: AuthUser) {
+    const organizationId = user.organizationId;
+    const all = dto.all === true;
+    const removed = await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.lead.updateMany({
+        where: {
+          organizationId,
+          deletedAt: null,
+          ...(all ? {} : { id: { in: dto.leadIds ?? [] } }),
+        },
+        data: { deletedAt: new Date(), assignedToId: null, assignedAt: null },
+      });
+      if (count) {
+        await this.audit.log(
+          {
+            organizationId,
+            actorId: user.userId,
+            action: 'lead.bulk_deleted',
+            category: 'lead',
+            targetType: 'organization',
+            targetId: organizationId,
+            correlationId: user.requestId,
+            metadata: { count, all },
+          },
+          tx,
+        );
+      }
+      return count;
+    });
+    return { removed };
   }
 
   /**

@@ -1,0 +1,331 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '@/modules/audit/audit.service';
+import { PlatformService } from '@/modules/platform/platform.service';
+import { PrismaService } from '@/prisma/prisma.service';
+import { AuthUser } from '@/types/auth-user.interface';
+import {
+  PlatformMovement,
+  readCodeOwner,
+  readReferrals,
+} from './platform-records';
+
+const CODE = /^[A-Za-z0-9]{4,32}$/;
+/** How often the platform is asked again who signed up with a code. */
+const SIGNUPS_EVERY_MS = 10 * 60 * 1000;
+const SIGNUPS_PER_PAGE = 100;
+const MAX_SIGNUP_PAGES = 50;
+
+export interface ReferralStats {
+  signups: number;
+  /** Referred players who have paid in at least once. */
+  depositors: number;
+  deposits: string;
+  depositCount: number;
+  withdrawals: string;
+  withdrawalCount: number;
+}
+
+const NOTHING: ReferralStats = {
+  signups: 0,
+  depositors: 0,
+  deposits: '0.00',
+  depositCount: 0,
+  withdrawals: '0.00',
+  withdrawalCount: 0,
+};
+
+/** Where the sign-up link points; the code is added to the end. */
+export function referralUrl(code: string): string {
+  const base =
+    process.env.REFERRAL_LINK_BASE ??
+    'https://www.chezascore.com/register?ref=';
+  return `${base}${code}`;
+}
+
+/** Takes a whole link (…/register?ref=CODE) or just the code. */
+export function parseReferralCode(input: string): string | null {
+  const text = input.trim();
+  let code = text;
+  if (/[/?=]/.test(text)) {
+    try {
+      const url = new URL(
+        /^https?:\/\//i.test(text) ? text : `https://${text}`,
+      );
+      code = url.searchParams.get('ref') ?? '';
+    } catch {
+      return null;
+    }
+  }
+  return CODE.test(code) ? code : null;
+}
+
+/**
+ * Each telemarketer's own ChezaScore sign-up link. The platform is asked who
+ * registered with the code; their deposits and withdrawals are picked out of
+ * the transactions lead tracking already reads.
+ */
+@Injectable()
+export class ReferralsService {
+  private readonly logger = new Logger(ReferralsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly platform: PlatformService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** The caller's own link and what it has brought in. */
+  async mine(user: AuthUser) {
+    const link = await this.prisma.referralLink.findUnique({
+      where: {
+        organizationId_userId: {
+          organizationId: user.organizationId,
+          userId: user.userId,
+        },
+      },
+    });
+    if (!link) return { link: null, stats: NOTHING };
+    const stats = await this.stats([link.id]);
+    return {
+      link: this.present(link),
+      stats: stats.get(link.id) ?? NOTHING,
+    };
+  }
+
+  /** Saves the caller's link after checking the code exists on ChezaScore. */
+  async setMine(input: string, user: AuthUser) {
+    const typed = parseReferralCode(input);
+    if (!typed) {
+      throw new BadRequestException({
+        code: 'REFERRAL_LINK_INVALID',
+        message:
+          'Paste your whole ChezaScore link, or just the code at the end of it',
+      });
+    }
+    const code = readCodeOwner(
+      await this.platform.findReferralCodeOwner(typed),
+      typed,
+    );
+    if (!code) {
+      throw new BadRequestException({
+        code: 'REFERRAL_CODE_NOT_FOUND',
+        message: 'ChezaScore does not know that referral code',
+      });
+    }
+
+    const organizationId = user.organizationId;
+    const taken = await this.prisma.referralLink.findUnique({
+      where: { organizationId_code: { organizationId, code } },
+      select: { userId: true },
+    });
+    if (taken && taken.userId !== user.userId) {
+      throw new ConflictException({
+        code: 'REFERRAL_CODE_TAKEN',
+        message: 'Someone else here already uses that referral code',
+      });
+    }
+
+    if (!taken) {
+      await this.prisma.$transaction(async (tx) => {
+        // A different code is a different link: its sign-ups start again.
+        await tx.referralLink.deleteMany({
+          where: { organizationId, userId: user.userId },
+        });
+        await tx.referralLink.create({
+          data: { organizationId, userId: user.userId, code },
+        });
+        await this.audit.log(
+          {
+            organizationId,
+            actorId: user.userId,
+            action: 'referral.link_set',
+            category: 'referral',
+            targetType: 'referral_code',
+            targetId: code,
+            correlationId: user.requestId,
+          },
+          tx,
+        );
+      });
+      // Show today's sign-ups straight away instead of after the next check.
+      await this.syncSignups();
+    }
+    return this.mine(user);
+  }
+
+  /** Everyone's links and results, with the company totals. */
+  async all(user: AuthUser) {
+    const links = await this.prisma.referralLink.findMany({
+      where: { organizationId: user.organizationId },
+      include: {
+        user: { select: { id: true, firstName: true, lastName: true } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    const stats = await this.stats(links.map((link) => link.id));
+    const people = links.map((link) => ({
+      ...link.user,
+      ...this.present(link),
+      ...(stats.get(link.id) ?? NOTHING),
+    }));
+
+    const money = (pick: (row: ReferralStats) => string) =>
+      people
+        .reduce((total, row) => total.plus(pick(row)), new Prisma.Decimal(0))
+        .toFixed(2);
+    const count = (pick: (row: ReferralStats) => number) =>
+      people.reduce((total, row) => total + pick(row), 0);
+    return {
+      totals: {
+        signups: count((row) => row.signups),
+        depositors: count((row) => row.depositors),
+        deposits: money((row) => row.deposits),
+        depositCount: count((row) => row.depositCount),
+        withdrawals: money((row) => row.withdrawals),
+        withdrawalCount: count((row) => row.withdrawalCount),
+      } satisfies ReferralStats,
+      people,
+    };
+  }
+
+  /**
+   * Asks the platform who signed up with each code that has not been checked
+   * lately. A failure is logged and tried again next time.
+   */
+  async syncSignups(now = new Date()): Promise<number> {
+    if (!this.platform.isConfigured()) return 0;
+    const links = await this.prisma.referralLink.findMany({
+      where: {
+        OR: [
+          { signupsSyncedAt: null },
+          {
+            signupsSyncedAt: {
+              lt: new Date(now.getTime() - SIGNUPS_EVERY_MS),
+            },
+          },
+        ],
+      },
+      select: { id: true, code: true },
+    });
+
+    let added = 0;
+    for (const link of links) {
+      try {
+        for (let page = 1; page <= MAX_SIGNUP_PAGES; page++) {
+          const reply = await this.platform.listSignupsByReferralCode(
+            link.code,
+            page,
+            SIGNUPS_PER_PAGE,
+          );
+          const listed = (reply as { users?: unknown[] } | null)?.users;
+          const referrals = readReferrals(reply, link.code);
+          if (referrals.length) {
+            const created = await this.prisma.referralSignup.createMany({
+              data: referrals.map((referral) => ({
+                linkId: link.id,
+                platformUserId: referral.userId,
+                registeredAt: referral.registeredAt,
+              })),
+              skipDuplicates: true,
+            });
+            added += created.count;
+          }
+          if (!Array.isArray(listed) || listed.length < SIGNUPS_PER_PAGE) break;
+        }
+        await this.prisma.referralLink.update({
+          where: { id: link.id },
+          data: { signupsSyncedAt: now },
+        });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'unknown error';
+        this.logger.warn(`Referral sign-ups could not be read: ${reason}`);
+      }
+    }
+    return added;
+  }
+
+  /** Keeps the deposits and withdrawals that belong to referred players. */
+  async recordTransactions(movements: PlatformMovement[]): Promise<number> {
+    if (!movements.length) return 0;
+    const signups = await this.prisma.referralSignup.findMany({
+      where: {
+        platformUserId: {
+          in: [...new Set(movements.map((movement) => movement.userId))],
+        },
+      },
+      select: { id: true, platformUserId: true },
+    });
+    if (!signups.length) return 0;
+
+    const data = signups.flatMap((signup) =>
+      movements
+        .filter((movement) => movement.userId === signup.platformUserId)
+        .map((movement) => ({
+          signupId: signup.id,
+          platformTransactionId: movement.id,
+          type: movement.type,
+          amount: movement.amount,
+          occurredAt: movement.at,
+        })),
+    );
+    const created = await this.prisma.referralTransaction.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return created.count;
+  }
+
+  private present(link: {
+    code: string;
+    createdAt: Date;
+    signupsSyncedAt: Date | null;
+  }) {
+    return {
+      code: link.code,
+      url: referralUrl(link.code),
+      addedAt: link.createdAt,
+      checkedAt: link.signupsSyncedAt,
+    };
+  }
+
+  private async stats(linkIds: string[]): Promise<Map<string, ReferralStats>> {
+    const result = new Map<string, ReferralStats>();
+    if (!linkIds.length) return result;
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        linkId: string;
+        signups: number;
+        depositors: number;
+        deposits: string;
+        depositCount: number;
+        withdrawals: string;
+        withdrawalCount: number;
+      }>
+    >`
+      SELECT s.link_id AS "linkId",
+             count(DISTINCT s.id)::int AS signups,
+             count(DISTINCT s.id) FILTER (WHERE t.type = 'DEPOSIT')::int AS depositors,
+             coalesce(sum(t.amount) FILTER (WHERE t.type = 'DEPOSIT'), 0)::text AS deposits,
+             count(t.id) FILTER (WHERE t.type = 'DEPOSIT')::int AS "depositCount",
+             coalesce(sum(t.amount) FILTER (WHERE t.type = 'WITHDRAWAL'), 0)::text AS withdrawals,
+             count(t.id) FILTER (WHERE t.type = 'WITHDRAWAL')::int AS "withdrawalCount"
+      FROM referral_signups s
+      LEFT JOIN referral_transactions t ON t.signup_id = s.id
+      WHERE s.link_id IN (${Prisma.join(linkIds.map((id) => Prisma.sql`${id}::uuid`))})
+      GROUP BY s.link_id`;
+    for (const { linkId, deposits, withdrawals, ...counts } of rows) {
+      result.set(linkId, {
+        ...counts,
+        deposits: new Prisma.Decimal(deposits).toFixed(2),
+        withdrawals: new Prisma.Decimal(withdrawals).toFixed(2),
+      });
+    }
+    return result;
+  }
+}

@@ -249,3 +249,45 @@ describe('LeadsService team', () => {
     );
   });
 });
+
+describe('LeadsService bulk delete', () => {
+  it('removes only the named numbers, inside the company', async () => {
+    const { service, tx, audit } = createService();
+    tx.lead.updateMany.mockResolvedValue({ count: 2 });
+
+    const result = await service.removeMany({ leadIds: ['a', 'b'] }, lead);
+
+    expect(result).toEqual({ removed: 2 });
+    expect(tx.lead.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          id: { in: ['a', 'b'] },
+        },
+        data: expect.objectContaining({ assignedToId: null }),
+      }),
+    );
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'lead.bulk_deleted',
+        metadata: { count: 2, all: false },
+      }),
+      tx,
+    );
+  });
+
+  it('removes every number when asked for all, and logs nothing when none were there', async () => {
+    const { service, tx, audit } = createService();
+
+    const result = await service.removeMany({ all: true }, lead);
+
+    expect(result).toEqual({ removed: 0 });
+    expect(tx.lead.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { organizationId: 'org-1', deletedAt: null },
+      }),
+    );
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+});

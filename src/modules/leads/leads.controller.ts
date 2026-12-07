@@ -16,6 +16,7 @@ import { RequirePermissions } from '@/common/decorators/require-permissions.deco
 import { AuthUser } from '@/types/auth-user.interface';
 import {
   AssignLeadsDto,
+  DeleteLeadsDto,
   ImportLeadsDto,
   LeadIdsQueryDto,
   LeadQueryDto,
@@ -130,6 +131,14 @@ export class LeadsController {
   @RequirePermissions('lead:assign')
   assign(@Body() dto: AssignLeadsDto, @CurrentUser() user: AuthUser) {
     return this.leads.assign(dto, user);
+  }
+
+  /** Removes the listed numbers, or every number, in one go. */
+  @Post('delete')
+  @HttpCode(200)
+  @RequirePermissions('lead:delete:all')
+  removeMany(@Body() dto: DeleteLeadsDto, @CurrentUser() user: AuthUser) {
+    return this.leads.removeMany(dto, user);
   }
 
   @Get(':id')

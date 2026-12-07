@@ -53,10 +53,15 @@ function createService(options: {
       .mockResolvedValueOnce({ transactions: options.transactions ?? [] })
       .mockResolvedValue({ transactions: [] }),
   };
+  const referrals = {
+    syncSignups: jest.fn().mockResolvedValue(0),
+    recordTransactions: jest.fn().mockResolvedValue(0),
+  };
   const service = new LeadTrackingService(
     prisma as never,
     redis as never,
     platform as never,
+    referrals as never,
   );
   return { service, prisma, platform, store };
 }
