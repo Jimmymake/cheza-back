@@ -232,11 +232,13 @@ export class InvitationsService {
       await this.mail.send({
         to: invitation.email,
         subject: `You have been invited to ${invitation.organizationName}`,
+        heading: `Welcome to ${invitation.organizationName}`,
+        action: { label: 'Create my password', url: link },
         body: [
           `Hello ${invitation.firstName},`,
           '',
           `An account has been created for you at ${invitation.organizationName}.`,
-          'Open the link below to create your password:',
+          'Use the button below to create your password:',
           '',
           link,
           '',
@@ -408,6 +410,8 @@ export class InvitationsService {
       await this.mail.send({
         to: link.email,
         subject: `Reset your ${link.organizationName} password`,
+        heading: 'Choose a new password',
+        action: { label: 'Choose a new password', url },
         body: [
           `Hello ${link.firstName},`,
           '',

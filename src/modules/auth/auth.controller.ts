@@ -16,6 +16,7 @@ import { AuthService, RequestContext } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { SwitchOrganizationDto } from './dto/switch-organization.dto';
+import { ResendCodeDto, VerifyLoginDto } from './dto/two-step.dto';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -51,6 +52,13 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ) {
     const result = await this.authService.login(dto, this.context(request));
+    if ('twoStep' in result) {
+      // Not signed in yet: no cookie, no tokens, only where the code went.
+      return {
+        data: { twoStep: result.twoStep },
+        message: 'A sign-in code was sent by email',
+      };
+    }
     response.cookie(this.cookieName, result.refreshToken, this.cookieOptions());
     return {
       data: {
@@ -59,6 +67,38 @@ export class AuthController {
         user: result.user,
       },
       message: 'Login successful',
+    };
+  }
+
+  /** The second step of signing in: the code from the email. */
+  @Public()
+  @Post('login/verify')
+  async verifyLogin(
+    @Body() dto: VerifyLoginDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.authService.verifyLogin(
+      dto,
+      this.context(request),
+    );
+    response.cookie(this.cookieName, result.refreshToken, this.cookieOptions());
+    return {
+      data: {
+        accessToken: result.accessToken,
+        expiresIn: result.expiresIn,
+        user: result.user,
+      },
+      message: 'Login successful',
+    };
+  }
+
+  @Public()
+  @Post('login/resend')
+  async resendLoginCode(@Body() dto: ResendCodeDto) {
+    return {
+      data: { twoStep: await this.authService.resendLoginCode(dto) },
+      message: 'A new sign-in code was sent by email',
     };
   }
 

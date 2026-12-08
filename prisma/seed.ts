@@ -43,6 +43,10 @@ const permissionCatalog: Array<[string, string]> = [
   ['organization_member:read', 'View organization members'],
   ['organization_member:manage', 'Manage organization members'],
   ['auth:report:read', 'View login/security analytics'],
+  [
+    'auth:two_step',
+    'Sign in with a code sent by email (two-step verification)',
+  ],
   ['salary:read', 'View salaries'],
   ['salary:manage', 'Manage salaries'],
   ['payroll:read', 'View payroll runs'],

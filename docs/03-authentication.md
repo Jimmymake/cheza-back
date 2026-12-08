@@ -207,7 +207,9 @@ Use a password history table if the last-password rule is enforced.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/api/v1/auth/login` | Login |
+| POST | `/api/v1/auth/login` | Login. Replies with tokens, or with `twoStep` when a code was emailed |
+| POST | `/api/v1/auth/login/verify` | Second step: `challengeId` and the six-digit `code`; replies with tokens |
+| POST | `/api/v1/auth/login/resend` | Emails a new code for the same `challengeId` |
 | POST | `/api/v1/auth/refresh` | Rotate refresh token |
 | POST | `/api/v1/auth/logout` | Logout current session |
 | POST | `/api/v1/auth/logout-all` | Logout all sessions |
@@ -266,3 +268,21 @@ io(url, { auth: { token: accessToken } })
 ```
 
 The gateway verifies signature, expiry, session status, denylist, organization membership, and effective permissions for that organization before accepting subscriptions. Rooms are always prefixed with `org:<organizationId>:`; client-supplied organization ids are ignored.
+
+## Two-step sign-in (code by email)
+
+A person who has the `auth:two_step` permission must type a six-digit code from their email after their password. Code: `two-step.service.ts`.
+
+1. `POST /auth/login` with a correct password replies `{ twoStep: { challengeId, sentTo, expiresInSeconds } }` instead of tokens. No session, cookie or token exists yet. `sentTo` is the address mostly hidden (`j•••@gmail.com`).
+2. `POST /auth/login/verify` with `challengeId` and `code` finishes the sign-in exactly as a normal login does (audit `auth.login_success`, method `password_email_code`).
+3. `POST /auth/login/resend` sends a fresh code; the old one stops working.
+
+Rules:
+
+- The code works once, for 10 minutes. Only its hash is kept, in Redis under `auth:two-step:<challengeId>`.
+- Five wrong codes end the sign-in (`401 TWO_STEP_EXPIRED`); a wrong one before that is `401 TWO_STEP_CODE_INVALID`. Both are audited as `auth.login_failed`.
+- A new code can be asked for after 30 seconds, three times at most (`429 TWO_STEP_RESEND_TOO_SOON`).
+- If the email cannot be sent the sign-in fails with `503 TWO_STEP_SEND_FAILED`; nobody gets in without the code.
+- The Super Admin is never asked, although that role holds every permission: a failing email service must not lock out the one account that can fix things.
+- When no email service is configured (`EMAIL_API_KEY` empty) the step is skipped for everyone.
+- No role has the permission by default. Grant it to a role or to one person on the permissions page; it applies from their next sign-in.

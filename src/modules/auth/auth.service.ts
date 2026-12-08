@@ -20,6 +20,8 @@ import {
 } from '@/common/utils/crypto';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
+import { ResendCodeDto, VerifyLoginDto } from './dto/two-step.dto';
+import { TwoStepService } from './two-step.service';
 
 export interface RequestContext {
   ipAddress?: string | null;
@@ -46,6 +48,7 @@ export class AuthService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly rbac: RbacService,
+    private readonly twoStep: TwoStepService,
     configService: ConfigService,
   ) {
     const privateKey = configService.get<string>('jwt.privateKey');
@@ -226,13 +229,95 @@ export class AuthService {
       });
     }
 
+    const { organizationId, roles } = await this.defaultMembership(user.id);
+
+    if (await this.twoStep.required(user.id, organizationId, roles)) {
+      // The password was right, but the sign-in is not finished: no session
+      // and no tokens until the emailed code comes back.
+      const twoStep = await this.twoStep.start({
+        userId: user.id,
+        organizationId,
+        email: user.email,
+        firstName: user.firstName,
+      });
+      await this.audit.log({
+        organizationId,
+        actorId: user.id,
+        actorEmail: user.email,
+        action: 'auth.two_step_sent',
+        category: 'auth',
+        ipAddress: context.ipAddress ?? null,
+        userAgent: context.userAgent ?? null,
+        correlationId: context.requestId,
+      });
+      return { twoStep };
+    }
+
+    return this.openSession(user, organizationId, roles, context, 'password');
+  }
+
+  /** The second step: the six-digit code from the email finishes the sign-in. */
+  async verifyLogin(dto: VerifyLoginDto, context: RequestContext) {
+    const outcome = await this.twoStep.verify(dto.challengeId, dto.code);
+    if (!outcome.ok) {
+      if (outcome.userId) {
+        await this.audit.log({
+          organizationId: outcome.organizationId ?? null,
+          actorId: outcome.userId,
+          action: 'auth.login_failed',
+          category: 'auth',
+          ipAddress: context.ipAddress ?? null,
+          userAgent: context.userAgent ?? null,
+          correlationId: context.requestId,
+          metadata: { reason: `two_step_${outcome.reason}` },
+        });
+      }
+      if (outcome.reason === 'wrong_code') {
+        throw new UnauthorizedException({
+          code: 'TWO_STEP_CODE_INVALID',
+          message: 'That code is not right. Check the email and try again.',
+        });
+      }
+      throw this.twoStep.expired();
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: outcome.userId },
+    });
+    if (
+      !user ||
+      user.status !== 'ACTIVE' ||
+      (user.lockedUntil && user.lockedUntil > new Date())
+    ) {
+      throw new UnauthorizedException({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Invalid email or password',
+      });
+    }
+    // Looked up again: the account may have changed while the code was out.
+    const { organizationId, roles } = await this.defaultMembership(user.id);
+    return this.openSession(
+      user,
+      organizationId,
+      roles,
+      context,
+      'password_email_code',
+    );
+  }
+
+  resendLoginCode(dto: ResendCodeDto) {
+    return this.twoStep.resend(dto.challengeId);
+  }
+
+  /** The organization a person lands in when they sign in, and their roles there. */
+  private async defaultMembership(userId: string) {
     const memberships = await this.prisma.organizationUser.findMany({
       where: {
-        userId: user.id,
+        userId,
         status: 'ACTIVE',
         organization: { status: 'ACTIVE' },
       },
-      include: { organization: true },
+      select: { organizationId: true, isDefault: true },
     });
 
     if (memberships.length === 0) {
@@ -245,7 +330,19 @@ export class AuthService {
     const membership =
       memberships.find((item) => item.isDefault) ?? memberships[0];
     const organizationId = membership.organizationId;
-    const roles = await this.rbac.getRoleNames(user.id, organizationId);
+    const roles = await this.rbac.getRoleNames(userId, organizationId);
+    return { organizationId, roles };
+  }
+
+  /** Creates the session and tokens once every sign-in step has passed. */
+  private async openSession(
+    user: { id: string; email: string },
+    organizationId: string,
+    roles: string[],
+    context: RequestContext,
+    method: 'password' | 'password_email_code',
+  ) {
+    const now = new Date();
     const refreshToken = randomOpaqueToken();
     const tokenHash = hashToken(refreshToken);
     const expiresAt = new Date(
@@ -295,7 +392,7 @@ export class AuthService {
           ipAddress: context.ipAddress ?? null,
           userAgent: context.userAgent ?? null,
           correlationId: context.requestId,
-          metadata: { method: 'password' },
+          metadata: { method },
         },
         tx,
       );
@@ -308,7 +405,7 @@ export class AuthService {
           eventKey: newId(),
           actorId: user.id,
           correlationId: context.requestId,
-          payload: { method: 'password', sessionId: created.id },
+          payload: { method, sessionId: created.id },
         },
         tx,
       );

@@ -12,6 +12,7 @@ describe('MailService', () => {
           apiUrl: 'https://email.numberfever.com/send-email',
           apiKey: 'test-api-key',
           timeoutMs: 1_000,
+          format: 'text',
           ...values,
         },
       }),

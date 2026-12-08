@@ -4,11 +4,19 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { renderEmail } from './email-template';
 
 export interface SendEmailInput {
   to: string;
   subject: string;
+  /** Plain words; a blank line starts a new paragraph. */
   body: string;
+  /** Title on the email card. The subject is used when left out. */
+  heading?: string;
+  /** A link that appears on its own line in the body: shown as a button. */
+  action?: { label: string; url: string };
+  /** A one-time code that appears on its own line in the body: shown large. */
+  code?: string;
 }
 
 interface NumberFeverPayload {
@@ -24,6 +32,8 @@ export class MailService {
   private readonly apiUrl: string;
   private readonly apiKey?: string;
   private readonly timeoutMs: number;
+  private readonly format: 'html' | 'text';
+  private readonly logoUrl?: string;
 
   constructor(configService: ConfigService) {
     this.apiUrl =
@@ -31,6 +41,9 @@ export class MailService {
       'https://email.numberfever.com/send-email';
     this.apiKey = configService.get<string>('mail.apiKey');
     this.timeoutMs = configService.get<number>('mail.timeoutMs') ?? 10_000;
+    this.format =
+      configService.get<string>('mail.format') === 'text' ? 'text' : 'html';
+    this.logoUrl = configService.get<string>('mail.logoUrl') || undefined;
   }
 
   isConfigured(): boolean {
@@ -39,16 +52,23 @@ export class MailService {
 
   async send(input: SendEmailInput): Promise<void> {
     if (!this.apiKey) {
-      throw new InternalServerErrorException(
-        'Email API key is not configured',
-      );
+      throw new InternalServerErrorException('Email API key is not configured');
     }
 
     const payload: NumberFeverPayload = {
       apiKey: this.apiKey,
       email: input.to,
       title: input.subject,
-      body: input.body,
+      body:
+        this.format === 'text'
+          ? input.body
+          : renderEmail({
+              heading: input.heading ?? input.subject,
+              body: input.body,
+              action: input.action,
+              code: input.code,
+              logoUrl: this.logoUrl,
+            }),
     };
 
     const controller = new AbortController();

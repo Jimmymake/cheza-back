@@ -92,6 +92,7 @@ organization:manage
 organization_member:read
 organization_member:manage
 auth:report:read
+auth:two_step
 ```
 
 ### Finance

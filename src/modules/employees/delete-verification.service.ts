@@ -83,6 +83,8 @@ export class DeleteVerificationService {
       await this.mail.send({
         to: user.email,
         subject: `Your code to delete ${target.firstName} ${target.lastName}`,
+        heading: 'Confirm deleting an employee',
+        code,
         body: [
           `Hello ${user.firstName},`,
           '',

@@ -72,6 +72,9 @@ export default () => {
         'https://email.numberfever.com/send-email',
       apiKey: process.env.EMAIL_API_KEY,
       timeoutMs: Number(process.env.EMAIL_API_TIMEOUT_MS ?? 10_000),
+      // 'html' sends the designed ChezaScore email; 'text' the plain words.
+      format: process.env.EMAIL_FORMAT === 'text' ? 'text' : 'html',
+      logoUrl: emailLogoUrl(),
     },
     platform: {
       apiUrl: process.env.PLATFORM_API_URL || undefined,
@@ -84,3 +87,21 @@ export default () => {
     },
   };
 };
+
+/**
+ * Where emails load the logo from: EMAIL_LOGO_URL, else the frontend's copy.
+ * A localhost address is useless inside someone's inbox, so then there is no
+ * logo and the name is written out instead.
+ */
+function emailLogoUrl(): string | undefined {
+  if (process.env.EMAIL_LOGO_URL) return process.env.EMAIL_LOGO_URL;
+  const frontend = (
+    process.env.FRONTEND_URL ??
+    process.env.CORS_ORIGINS?.split(',')[0] ??
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (!/^https:\/\//.test(frontend)) return undefined;
+  return `${frontend}/logo-email.png`;
+}

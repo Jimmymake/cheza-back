@@ -1,6 +1,16 @@
 # Email
 
-The email service is used by one flow so far: **employee invitations**.
+The email service sends employee invitations, password-reset links, the code that confirms deleting an employee, and two-step sign-in codes.
+
+## How emails look
+
+Every email uses one ChezaScore design (`src/modules/mail/email-template.ts`): a navy header with the logo, an orange line, the message on a white card, and a footer. Callers still write the message as plain words and may add:
+
+- `heading`: the title on the card (the subject when left out);
+- `action: { label, url }`: the line of the body that is exactly `url` becomes an orange button, with the link repeated underneath to copy;
+- `code`: the line of the body that is exactly the code is shown large.
+
+Everything a caller passes is escaped. The logo is `cheza-fro/public/logo-email.png` (a PNG, because email programs do not show AVIF), loaded from `EMAIL_LOGO_URL`. Set `EMAIL_FORMAT=text` to go back to plain words, for example if the provider does not show HTML.
 
 ## Employee invitations
 
@@ -56,6 +66,8 @@ gitignored. `.env.example` contains an empty placeholder only.
 | `EMAIL_API_URL` | `https://email.numberfever.com/send-email` | Send endpoint |
 | `EMAIL_API_KEY` | none | Provider API key; mail sending fails if unset |
 | `EMAIL_API_TIMEOUT_MS` | `10000` | Abort timeout for a send request |
+| `EMAIL_FORMAT` | `html` | `html` sends the designed email; `text` sends the plain words |
+| `EMAIL_LOGO_URL` | `FRONTEND_URL/logo-email.png` | Logo in the email header. Must be a public `https` address; otherwise the name is written out |
 
 ## Usage
 
