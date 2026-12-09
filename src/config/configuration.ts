@@ -81,6 +81,9 @@ export default () => {
       phone: process.env.PLATFORM_API_PHONE || undefined,
       password: process.env.PLATFORM_API_PASSWORD || undefined,
       timeoutMs: Number(process.env.PLATFORM_API_TIMEOUT_MS ?? 10_000),
+      // false: only uploaded numbers are sorted into teams. true is reserved
+      // for also bringing in every existing ChezaScore player.
+      allPlayers: process.env.PLATFORM_ALL_PLAYERS === 'true',
       tokenTtlSeconds: Number(
         process.env.PLATFORM_API_TOKEN_TTL_SECONDS ?? 600,
       ),

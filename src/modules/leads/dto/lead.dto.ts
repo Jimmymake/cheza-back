@@ -20,7 +20,21 @@ import {
 } from 'class-validator';
 import { CallOutcome } from '@prisma/client';
 
-export const MAX_IMPORT_ROWS = 5000;
+/** Numbers per upload when LEADS_MAX_IMPORT_ROWS is not set. */
+export const DEFAULT_IMPORT_ROWS = 5000;
+/** The most LEADS_MAX_IMPORT_ROWS can allow: beyond this a request is too big to accept. */
+export const IMPORT_ROWS_CEILING = 20000;
+
+/**
+ * How many numbers one upload may hold: LEADS_MAX_IMPORT_ROWS from `.env`.
+ * Read when asked, not when the file loads, so the value from `.env` is there.
+ */
+export function maxImportRows(): number {
+  const set = Number(process.env.LEADS_MAX_IMPORT_ROWS);
+  if (!Number.isInteger(set) || set < 1) return DEFAULT_IMPORT_ROWS;
+  return Math.min(set, IMPORT_ROWS_CEILING);
+}
+
 export const MAX_ASSIGN_ROWS = 2000;
 
 export const LEAD_STAGES = [
@@ -47,7 +61,8 @@ export class ImportLeadRowDto {
 export class ImportLeadsDto {
   @IsArray()
   @ArrayMinSize(1)
-  @ArrayMaxSize(MAX_IMPORT_ROWS)
+  // The configured limit is checked in the service; this only stops absurd sizes.
+  @ArrayMaxSize(IMPORT_ROWS_CEILING)
   @ValidateNested({ each: true })
   @Type(() => ImportLeadRowDto)
   leads!: ImportLeadRowDto[];
@@ -96,7 +111,54 @@ export class LogCallDto {
   callbackAt?: string;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** How long without a deposit makes a player "gone quiet". */
+export class LeadTeamSettingsDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(365)
+  quietDays!: number;
+}
+
+export const LEAD_CATEGORIES = [
+  'ACQUISITION',
+  'CONVERSION',
+  'RETENTION',
+  'ACTIVE',
+] as const;
+
+/** Places numbers in a category by hand; AUTO lets the system sort them again. */
+export class MoveLeadsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_ASSIGN_ROWS)
+  @IsUUID(undefined, { each: true })
+  leadIds!: string[];
+
+  @IsIn([...LEAD_CATEGORIES, 'AUTO'])
+  category!: (typeof LEAD_CATEGORIES)[number] | 'AUTO';
+}
+
+/** Which team's hand-out schedule. Left out, it is Acquisition. */
+export class LeadTeamQueryDto {
+  @IsOptional()
+  @IsIn(['ACQUISITION', 'CONVERSION', 'RETENTION'])
+  team?: 'ACQUISITION' | 'CONVERSION' | 'RETENTION';
+}
+
 export class LeadQueryDto {
+  /** Only numbers of this category: ACQUISITION, CONVERSION, RETENTION or ACTIVE. */
+  @IsOptional()
+  @IsIn(LEAD_CATEGORIES)
+  category?: (typeof LEAD_CATEGORIES)[number];
+
+  /** Only numbers given to their telemarketer on this day (East Africa Time): 2026-12-09. */
+  @IsOptional()
+  @Matches(DAY, { message: 'assignedOn must look like 2026-12-09' })
+  assignedOn?: string;
+
   /** A telemarketer's user id, or `unassigned`. Ignored for people who only see their own numbers. */
   @IsOptional()
   @IsString()
@@ -144,7 +206,20 @@ export class LeadSummaryQueryDto {
   assignedTo?: string;
 }
 
-const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Which days of a month had numbers given out, for the calendar above the list. */
+export class LeadDaysQueryDto {
+  /** 2026-12. Left out, it is the current month (East Africa Time). */
+  @IsOptional()
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, {
+    message: 'month must look like 2026-12',
+  })
+  month?: string;
+
+  /** A telemarketer's user id. Only the lead and Super Admin can use it. */
+  @IsOptional()
+  @IsUUID()
+  assignedTo?: string;
+}
 
 /** A period of whole days, East Africa Time. Left out, it is the last 30 days. */
 export class PerformanceQueryDto {
@@ -175,14 +250,17 @@ export class LeadScheduleDto {
   })
   time!: string;
 
-  /** 1 is Monday, 7 is Sunday. */
+  /**
+   * The days to hand out on, from the current month: 2026-12-15. Days that
+   * have passed and Sundays are refused.
+   */
   @IsArray()
-  @ArrayMinSize(1)
-  @ArrayMaxSize(7)
-  @IsInt({ each: true })
-  @Min(1, { each: true })
-  @Max(7, { each: true })
-  days!: number[];
+  @ArrayMaxSize(31)
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, {
+    each: true,
+    message: 'each date must look like 2026-12-15',
+  })
+  dates!: string[];
 
   @IsIn(['ADD', 'TOP_UP'])
   mode!: 'ADD' | 'TOP_UP';

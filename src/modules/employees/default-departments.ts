@@ -10,13 +10,25 @@ export const DEFAULT_DEPARTMENTS = [
 ] as const;
 
 /**
+ * The teams inside Telemarketers, each a sub-department. A telemarketer works
+ * in one of them and is given that team's numbers; see `lead-teams.ts`.
+ */
+export const TELEMARKETING_PARENT = 'Telemarketers';
+export const TELEMARKETING_TEAMS = [
+  'Acquisition',
+  'Conversion',
+  'Retention',
+] as const;
+
+/**
  * Designations every organization starts with. Unlike departments, more can
  * be added from the Designations page. Each is tied to a department, so an
  * employee given the designation is placed there automatically.
  */
 export const DEFAULT_DESIGNATIONS: ReadonlyArray<{
   name: string;
-  department: (typeof DEFAULT_DEPARTMENTS)[number];
+  department:
+    (typeof DEFAULT_DEPARTMENTS)[number] | (typeof TELEMARKETING_TEAMS)[number];
   description: string;
 }> = [
   {
@@ -28,6 +40,21 @@ export const DEFAULT_DESIGNATIONS: ReadonlyArray<{
     name: 'Telemarketer',
     department: 'Telemarketers',
     description: 'Works leads and calls',
+  },
+  {
+    name: 'Acquisition Telemarketer',
+    department: 'Acquisition',
+    description: 'Calls new numbers and gets them to register',
+  },
+  {
+    name: 'Conversion Telemarketer',
+    department: 'Conversion',
+    description: 'Calls registered players and gets their first deposit',
+  },
+  {
+    name: 'Retention Telemarketer',
+    department: 'Retention',
+    description: 'Calls players who stopped depositing and brings them back',
   },
   {
     name: 'Accountant',
@@ -57,6 +84,9 @@ const DEPARTMENT_ROLES: Record<string, string> = {
   support: 'SUPPORT',
   tech: 'TECH',
   telemarketers: 'TELEMARKETER',
+  acquisition: 'TELEMARKETER',
+  conversion: 'TELEMARKETER',
+  retention: 'TELEMARKETER',
 };
 
 /** A designation wins over its department. A lead hands numbers out, so is not also a telemarketer. */

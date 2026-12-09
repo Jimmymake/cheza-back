@@ -6,6 +6,8 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PlatformService } from '@/modules/platform/platform.service';
+import { phoneHash } from './lead-teams';
+import { LeadTeamsService } from './lead-teams.service';
 import { ReferralsService } from './referrals.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { RedisService } from '@/redis/redis.service';
@@ -44,6 +46,8 @@ const HISTORY_OVERLAP_PAGES = 3;
 const LOCK_KEY = 'leads:tracking:lock';
 /** Where the reading of the past has got to: `{ links, page }`. */
 const HISTORY_KEY = 'leads:tracking:history';
+/** Set once every transaction ever made has been read for last-deposit dates. */
+const DEPOSIT_HISTORY_DONE_KEY = 'leads:tracking:deposit-history-done';
 const CURSOR_KEY = 'leads:tracking:transactions-cursor';
 const LAST_RUN_KEY = 'leads:tracking:last-run';
 /** Set once the amounts of deposits found before amounts were kept have been looked for. */
@@ -87,6 +91,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     private readonly redis: RedisService,
     private readonly platform: PlatformService,
     private readonly referrals: ReferralsService,
+    private readonly teams: LeadTeamsService,
   ) {}
 
   onModuleInit(): void {
@@ -173,6 +178,8 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       await this.checkRegistrations(result);
       await this.checkDeposits(result, links.since);
       await this.readHistory(result);
+      // With the facts up to date, every number goes to the team it belongs to.
+      await this.sortIntoTeams();
       await this.redis.set(LAST_RUN_KEY, new Date().toISOString());
       if (result.registered || result.alreadyRegistered || result.deposited) {
         this.logger.log(
@@ -358,35 +365,43 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
 
     result.deposited += await this.applyDeposits(deposits);
     await this.recordDepositAmounts(deposits);
+    await this.recordPlayerDeposits(deposits);
     await this.referrals.recordTransactions(movements);
     if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
   }
 
   /**
-   * A link saved today has players who signed up, paid in and took out long
-   * before: the usual reading only goes back a couple of hours, so those would
-   * never be counted. Until every such link is caught up, each run reads a
-   * stretch of older transactions, back to the earliest sign-up.
+   * Reading the past. Two things need transactions older than the usual
+   * couple of hours:
+   * - when each player last deposited, which decides who is Active and who
+   *   has gone quiet (Retention). That needs the whole history, once;
+   * - a sign-up link saved today, whose players paid in long before.
+   * Each run reads a stretch further back until the work is done.
    */
   private async readHistory(result: TrackingResult): Promise<void> {
     try {
-      const { linkIds, since } = await this.referrals.pendingHistory();
-      if (!linkIds.length) return;
-      if (!since) {
-        // Nobody has signed up through them: there is no past to read.
-        await this.referrals.markHistoryRead(linkIds);
+      const everything = !(await this.redis.get(DEPOSIT_HISTORY_DONE_KEY));
+      const pending = await this.referrals.pendingHistory();
+      if (!everything && !pending.linkIds.length) return;
+      if (!everything && !pending.since) {
+        // Nobody has signed up through those links: there is no past to read.
+        await this.referrals.markHistoryRead(pending.linkIds);
         return;
       }
 
-      // A link added part-way through starts the reading again from the top.
-      const links = [...linkIds].sort().join(',');
+      // The whole history serves the links too. A link added part-way
+      // through a links-only reading starts that reading again from the top.
+      const key = everything
+        ? 'everything'
+        : [...pending.linkIds].sort().join(',');
       const saved = JSON.parse(
         (await this.redis.get(HISTORY_KEY)) ?? 'null',
-      ) as { links: string; page: number } | null;
-      let page =
-        saved?.links === links
-          ? Math.max(1, saved.page - HISTORY_OVERLAP_PAGES)
-          : 1;
+      ) as { links: string; page: number; linkIds?: string[] } | null;
+      const resumed = saved?.links === key;
+      let page = resumed ? Math.max(1, saved.page - HISTORY_OVERLAP_PAGES) : 1;
+      // Only links known when the reading began have had every page read.
+      const linkIds = resumed ? (saved.linkIds ?? []) : pending.linkIds;
+      const since = everything ? new Date(0) : (pending.since as Date);
 
       const deposits: PlatformDeposit[] = [];
       const movements: PlatformMovement[] = [];
@@ -398,7 +413,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
         deposits.push(...batch.deposits.filter((item) => item.at >= since));
         movements.push(...batch.movements.filter((item) => item.at >= since));
         // Newest first: the end of the list, or a page wholly before the
-        // first sign-up, means there is nothing older to find.
+        // point of interest, means there is nothing older to find.
         done =
           batch.times.length === 0 || batch.times.every((time) => time < since);
         if (!done) page++;
@@ -406,17 +421,70 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
 
       result.deposited += await this.applyDeposits(deposits);
       await this.recordDepositAmounts(deposits);
+      await this.recordPlayerDeposits(deposits);
       await this.referrals.recordTransactions(movements);
       if (done) {
         await this.referrals.markHistoryRead(linkIds);
         await this.redis.del(HISTORY_KEY);
-        this.logger.log('Older transactions of sign-up links are all read');
+        if (everything) {
+          await this.redis.set(
+            DEPOSIT_HISTORY_DONE_KEY,
+            new Date().toISOString(),
+          );
+        }
+        this.logger.log(
+          everything
+            ? 'The whole transaction history is read: last deposits are known'
+            : 'Older transactions of sign-up links are all read',
+        );
       } else {
-        await this.redis.set(HISTORY_KEY, JSON.stringify({ links, page }));
+        await this.redis.set(
+          HISTORY_KEY,
+          JSON.stringify({ links: key, page, linkIds }),
+        );
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'unknown error';
       this.logger.warn(`Older transactions could not be read: ${reason}`);
+    }
+  }
+
+  /**
+   * Remembers when each player last deposited, by a hash of the phone number.
+   * It is what tells an Active player from one who has gone quiet.
+   */
+  private async recordPlayerDeposits(deposits: PlatformDeposit[]) {
+    const latest = new Map<string, Date>();
+    for (const deposit of deposits) {
+      const hash = phoneHash(deposit.phone);
+      const known = latest.get(hash);
+      if (!known || deposit.at > known) latest.set(hash, deposit.at);
+    }
+    const rows = [...latest.entries()];
+    for (let start = 0; start < rows.length; start += 1000) {
+      const batch = rows.slice(start, start + 1000);
+      const hashes = batch.map(([hash]) => hash);
+      // UTC, in the form a timestamp without time zone is written.
+      const times = batch.map(([, at]) =>
+        at.toISOString().replace('T', ' ').replace('Z', ''),
+      );
+      await this.prisma.$executeRaw`
+        INSERT INTO player_deposits (phone_hash, last_deposit_at, updated_at)
+        SELECT hash, at::timestamp, now()
+        FROM unnest(${hashes}::text[], ${times}::text[]) AS row(hash, at)
+        ON CONFLICT (phone_hash) DO UPDATE
+        SET last_deposit_at = GREATEST(player_deposits.last_deposit_at, EXCLUDED.last_deposit_at),
+            updated_at = now()`;
+    }
+  }
+
+  /** Never stops the run: a failure here is tried again next time. */
+  private async sortIntoTeams(): Promise<void> {
+    try {
+      await this.teams.sync();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(`Numbers could not be sorted into teams: ${reason}`);
     }
   }
 

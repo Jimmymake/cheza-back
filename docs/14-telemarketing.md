@@ -25,16 +25,18 @@ A removed number is soft-deleted. Uploading it again brings it back with its cal
 
 | Endpoint | Permission | Does |
 |---|---|---|
-| `GET /leads` | `lead:read` | Paged list. Filters: `assignedTo` (user id or `unassigned`), `stage` (`not_called`, `called`, `callback`, `registered`, `deposited`), `search` (part of a number) |
+| `GET /leads` | `lead:read` | Paged list. Filters: `assignedTo` (user id or `unassigned`), `stage` (`not_called`, `called`, `callback`, `registered`, `deposited`), `search` (part of a number), `assignedOn` (`2026-12-09`: only numbers given to their telemarketer on that East Africa day) |
+| `GET /leads/days` | `lead:read` | For the calendar above the list: each day of `month` (`2026-12`, the current month when left out) on which numbers were given out, with `total` and `notCalled`. A telemarketer gets their own days; the lead gets everyone's, or one person's with `assignedTo` |
 | `GET /leads/summary` | `lead:read` | Counts for the numbers the caller may see, with how the last call to each went (`outcomes`). The lead can add `assignedTo=<user id>` for one telemarketer's results |
 | `GET /leads/ids` | `lead:assign` | `take` plus the list filters. The ids of the first `take` numbers of that list, so the lead can tick 50 or 140 in a row |
 | `GET /leads/team` | `lead:read:all` | Every telemarketer with assigned, not called, calls, registered, deposited |
 | `POST /leads/delete` | `lead:delete:all` | Removes many numbers at once: `leadIds` (up to 2,000), or `all: true` for every number in the company. Same soft removal as deleting one: a number uploaded again comes back with its history. One `lead.bulk_deleted` audit entry with the count. Only the Super Admin has this by default |
-| `GET /leads/schedule` | `lead:assign` | The daily hand-out settings, the last run, the size of the unassigned pool and the number of active telemarketers |
-| `PUT /leads/schedule` | `lead:assign` | Sets the daily hand-out: `enabled`, `perPerson` (1–500), `time` (`08:00`, East Africa Time), `days` (1 Monday – 7 Sunday), `mode` (`ADD` gives everyone `perPerson` new numbers; `TOP_UP` fills each person back up to `perPerson` uncalled numbers) |
+| `GET /leads/schedule` | `lead:assign` | The hand-out settings, `today` (East Africa Time, for the calendar), the last run, the size of the unassigned pool and the number of active telemarketers |
+| `PUT /leads/schedule` | `lead:assign` | Sets the daily hand-out: `enabled`, `perPerson` (1–500), `time` (`08:00`, East Africa Time), `dates` (the days to hand out on, each a real date such as `2026-12-15`, East Africa Time; only days of the current month, today or later, never a Sunday: `400 HAND_OUT_DATE_INVALID`; a passed day already saved may stay; at least one day still to come when `enabled`), `mode` (`ADD` gives everyone `perPerson` new numbers; `TOP_UP` fills each person back up to `perPerson` uncalled numbers) |
 | `GET /leads/performance` | `telemarketing:report:read` | Work over a period (`from`, `to` as `2026-12-04`, East Africa Time; last 30 days when left out, one year at most): team `totals`, a row per day (`days`), Monday-to-Sunday `weeks`, and each telemarketer's calls, numbers reached, days with calls, interested, registered and deposited (`people`) |
 | `GET /leads/performance/:userId` | `telemarketing:report:read` | The same for one person, plus how their calls went (`outcomes`) |
-| `POST /leads/import` | `lead:create` | `{ leads: [{ phone, name? }], assignToUserId? }`, at most 5000 rows. Returns `{ added, duplicates, invalid }` |
+| `POST /leads/import` | `lead:create` | `{ leads: [{ phone, name? }], assignToUserId? }`, at most `LEADS_MAX_IMPORT_ROWS` rows (`.env`, default 5000, never more than 20000; `400 IMPORT_TOO_LARGE` beyond it). Returns `{ added, duplicates, invalid }` |
+| `GET /leads/import/limit` | `lead:create` | `{ maxRows }`: the limit above, so the upload screen can say it |
 | `POST /leads/assign` | `lead:assign` | `{ leadIds, userId }` or `{ takeUnassigned, userId }`. `userId: null` moves numbers back to the pool |
 | `GET /leads/:id` | `lead:read` | One number with its call reports and hand-overs |
 | `POST /leads/:id/calls` | `call:create` | `{ outcome, notes?, callbackAt? }`. `callbackAt` is required for `CALL_BACK`. Only the telemarketer the number is assigned to may report; the lead hands numbers out and reads the reports |
@@ -77,9 +79,9 @@ Limits: status is up to 5 minutes behind; if Redis loses the stop point, the nex
 
 - Campaigns and telemarketing reports.
 
-## Players are never handed out
+## Players are never handed out to Acquisition
 
-A number that is already registered on ChezaScore is not given to a telemarketer:
+Since the teams were added (see **Teams** below) a registered number belongs to Conversion or Retention and is only given to that team's people. For Acquisition the earlier rules still hold:
 
 - Taking numbers from the pool (`POST /leads/assign` with `takeUnassigned`, and the daily hand-out) skips registered numbers, and hands out numbers ChezaScore has already been asked about before ones it has not (`POOL_ORDER`).
 - Assigning chosen numbers to a person skips any that are registered; moving numbers back to the pool is always allowed.
@@ -94,7 +96,7 @@ The first run after this was added reads back to the earliest number already mar
 
 ## Daily hand-out
 
-`LeadScheduleService` checks every five minutes. When the schedule is on, today is a chosen day, the time has passed and nothing has run today, every active telemarketer is given numbers from the unassigned pool, oldest first. A short pool is shared evenly. Each hand-out writes hand-over history and a `lead.assigned` audit entry (`scheduled: true`) in the name of whoever last saved the schedule. The settings live in `organizations.settings.leadSchedule`; a Redis lock stops two processes running it together. Turning it on after today's time has passed hands out within five minutes.
+`LeadScheduleService` checks every five minutes. Days of the week are no longer used: a schedule saved the old way hands nothing out until days are ticked in the calendar. When the schedule is on, today is one of the chosen dates, the time has passed and nothing has run today, every active telemarketer is given numbers from the unassigned pool, oldest first. Each team has its own schedule (`?team=ACQUISITION|CONVERSION|RETENTION` on `GET`/`PUT /leads/schedule`, stored in `organizations.settings.leadSchedules[team]`; the old `leadSchedule` is read as Acquisition's) and only that team's people and numbers take part. A short pool is shared evenly. Each hand-out writes hand-over history and a `lead.assigned` audit entry (`scheduled: true`) in the name of whoever last saved the schedule. The settings live in `organizations.settings.leadSchedule`; a Redis lock stops two processes running it together. Turning it on after today's time has passed hands out within five minutes.
 
 ## Sign-up links
 
@@ -117,3 +119,24 @@ How it is counted, inside the lead-tracking run every few minutes:
 - Transactions are only seen from about when the link is added: the platform cannot be asked for one player's history, and the whole feed is too long to read back.
 
 Seeded access: Telemarketers have `referral:read`; Lead Telemarketers have both; Finance has `referral:read:all`. `REFERRAL_LINK_BASE` sets where the link points.
+
+## Teams
+
+Telemarketers has three child departments: **Acquisition**, **Conversion** and **Retention**. A telemarketer's team is the department on their employee record (anything else counts as Acquisition); the Super Admin changes it by moving the employee, and within one tracking run (five minutes) the numbers they held go back to the old team's pool and their Leads page shows the new team.
+
+| Category | Who | The call is for |
+| --- | --- | --- |
+| `ACQUISITION` | not registered on ChezaScore | registration |
+| `CONVERSION` | registered, never deposited | first deposit |
+| `RETENTION` | last deposit older than the quiet days | a new deposit |
+| `ACTIVE` | deposited within the quiet days | nobody calls |
+
+- `leads.category` is set by `LeadTeamsService.sync()` at the end of every tracking run, from `registered_at` and `last_deposit_at`. A number that changes category is unassigned and joins the new team's pool. New uploads start in Acquisition until their first look-up (up to 300 look-ups per run).
+- `last_deposit_at` comes from `player_deposits` (SHA-256 of the phone, latest successful deposit), filled from every transaction page the tracking reads. The whole transaction history is read once, 100 pages per run, then only new pages.
+- Quiet days: `organizations.settings.leadTeams.quietDays`, default 14, 1–365, Super Admin only (`PUT /leads/teams/settings`); saving sorts again at once.
+- `POST /leads/category` (`lead:assign`) places numbers in a category by hand (`category_pinned`), or with `AUTO` hands them back to the system.
+- `GET /leads/teams` (`lead:read:all`): people, numbers and pool per team. `GET /leads?category=` filters; `GET /leads/summary` returns `categories` and the caller's `team`; `GET /leads/team` returns each person's `team`.
+- Assigning and hand-outs only give a person numbers of their own team.
+- `PLATFORM_ALL_PLAYERS` (`.env`, default `false`): reserved for sorting every ChezaScore player, not only uploaded numbers. Setting it to `true` does nothing yet beyond being reported by `GET /leads/teams`.
+
+Not built yet: crediting a Conversion first deposit or a Retention come-back deposit on Performance.

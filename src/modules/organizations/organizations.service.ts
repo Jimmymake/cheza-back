@@ -11,6 +11,8 @@ import { AuthUser } from '@/types/auth-user.interface';
 import {
   DEFAULT_DEPARTMENTS,
   DEFAULT_DESIGNATIONS,
+  TELEMARKETING_PARENT,
+  TELEMARKETING_TEAMS,
 } from '@/modules/employees/default-departments';
 import { CreateOrganizationDto } from './dto/create-organization.dto';
 import { PermissionOverrideDto } from './dto/permission-override.dto';
@@ -54,6 +56,19 @@ export class OrganizationsService {
         })),
         select: { id: true, name: true },
       });
+      // The telemarketing teams sit under Telemarketers.
+      departments.push(
+        ...(await tx.department.createManyAndReturn({
+          data: TELEMARKETING_TEAMS.map((name) => ({
+            organizationId: created.id,
+            name,
+            parentId: departments.find(
+              (department) => department.name === TELEMARKETING_PARENT,
+            )?.id,
+          })),
+          select: { id: true, name: true },
+        })),
+      );
       await tx.designation.createMany({
         data: DEFAULT_DESIGNATIONS.map((item) => ({
           organizationId: created.id,

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Request } from 'express';
+import { TokenExpiredError, JsonWebTokenError } from 'jsonwebtoken';
 import { AuthService } from '@/modules/auth/auth.service';
 import { PUBLIC_KEY } from '@/common/decorators/public.decorator';
 
@@ -32,11 +33,27 @@ export class JwtAuthGuard implements CanActivate {
       });
     }
 
-    const payload = await this.authService.verifyAccessToken(token);
-    request.user = await this.authService.buildAuthUser(
-      payload,
-      request.requestId ?? '',
-    );
+    try {
+      const payload = await this.authService.verifyAccessToken(token);
+      request.user = await this.authService.buildAuthUser(
+        payload,
+        request.requestId ?? '',
+      );
+    } catch (err) {
+      if (err instanceof TokenExpiredError) {
+        throw new UnauthorizedException({
+          code: 'TOKEN_EXPIRED',
+          message: 'Access token has expired',
+        });
+      }
+      if (err instanceof JsonWebTokenError) {
+        throw new UnauthorizedException({
+          code: 'TOKEN_INVALID',
+          message: 'Access token is invalid',
+        });
+      }
+      throw err;
+    }
     return true;
   }
 

@@ -8,6 +8,8 @@ import * as argon2 from 'argon2';
 import {
   DEFAULT_DEPARTMENTS,
   DEFAULT_DESIGNATIONS,
+  TELEMARKETING_PARENT,
+  TELEMARKETING_TEAMS,
   defaultRoleFor,
 } from '../src/modules/employees/default-departments';
 
@@ -359,6 +361,29 @@ async function main() {
       } else {
         await prisma.department.create({
           data: { organizationId: org.id, name },
+        });
+      }
+    }
+
+    // The telemarketing teams are sub-departments of Telemarketers.
+    const telemarketing = await prisma.department.findFirstOrThrow({
+      where: { organizationId: org.id, name: TELEMARKETING_PARENT },
+    });
+    for (const name of TELEMARKETING_TEAMS) {
+      const existing = await prisma.department.findFirst({
+        where: {
+          organizationId: org.id,
+          name: { equals: name, mode: 'insensitive' },
+        },
+      });
+      if (existing) {
+        await prisma.department.update({
+          where: { id: existing.id },
+          data: { name, isActive: true, parentId: telemarketing.id },
+        });
+      } else {
+        await prisma.department.create({
+          data: { organizationId: org.id, name, parentId: telemarketing.id },
         });
       }
     }

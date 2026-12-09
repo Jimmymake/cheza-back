@@ -223,11 +223,13 @@ export class AttendanceService {
       },
       select: { departmentId: true },
     });
-    // No department of their own means nobody to look after.
+    // No department of their own means nobody to look after. The teams
+    // inside a department (Acquisition, Conversion, Retention under
+    // Telemarketers) belong to it.
+    const own = self?.departmentId ?? '00000000-0000-0000-0000-000000000000';
     return {
       ...where,
-      departmentId:
-        self?.departmentId ?? '00000000-0000-0000-0000-000000000000',
+      OR: [{ departmentId: own }, { department: { parentId: own } }],
     };
   }
 

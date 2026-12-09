@@ -560,6 +560,14 @@ model Lead {
   /// sign-up link. That is proof enough: no call or window is needed.
   viaReferral       Boolean          @default(false) @map("via_referral")
   platformCheckedAt DateTime?        @map("platform_checked_at")
+  /// Which telemarketing team works the number. The system sorts numbers by
+  /// what ChezaScore shows; see LeadCategory.
+  category          LeadCategory     @default(ACQUISITION)
+  /// True when the lead placed the number in its category by hand: the
+  /// system then leaves it there.
+  categoryPinned    Boolean          @default(false) @map("category_pinned")
+  /// The player's most recent successful deposit, whoever it counts for.
+  lastDepositAt     DateTime?        @map("last_deposit_at")
   createdById       String           @map("created_by") @db.Uuid
   organization      Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   assignedTo        User?            @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
@@ -574,7 +582,32 @@ model Lead {
   @@unique([organizationId, phone])
   @@index([organizationId, assignedToId])
   @@index([organizationId, trackingUntil])
+  @@index([organizationId, category, assignedToId])
   @@map("leads")
+}
+
+// Where a number stands, and so which team calls it:
+// ACQUISITION  not a ChezaScore player yet            -> get them to register
+// CONVERSION   registered, never deposited            -> get the first deposit
+// RETENTION    deposited before, then went quiet      -> get them back
+// ACTIVE       deposited recently                     -> nobody calls
+enum LeadCategory {
+  ACQUISITION
+  CONVERSION
+  RETENTION
+  ACTIVE
+}
+
+// When each ChezaScore player last paid in, built from the transactions that
+// lead tracking reads. Players are kept by a hash of their phone number, not
+// the number itself: it is only ever looked up for a number already uploaded.
+model PlayerDeposit {
+  /// sha256 of the number as 254712345678, in hex.
+  phoneHash     String   @id @map("phone_hash")
+  lastDepositAt DateTime @map("last_deposit_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("player_deposits")
 }
 
 // One call a telemarketer made to a lead, with their report of how it went.

@@ -1,6 +1,8 @@
+import { BadRequestException } from '@nestjs/common';
 import {
   LeadSchedule,
   LeadScheduleService,
+  checkDates,
   isDue,
   share,
 } from './lead-schedule.service';
@@ -9,7 +11,8 @@ const schedule: LeadSchedule = {
   enabled: true,
   perPerson: 50,
   time: '08:00',
-  days: [1, 2, 3, 4, 5],
+  // Friday the 4th and Monday the 7th of December 2026.
+  dates: ['2026-12-04', '2026-12-07'],
   mode: 'ADD',
   updatedById: 'user-lead',
   lastRun: null,
@@ -21,12 +24,14 @@ function createService(
   stored: LeadSchedule,
   pool: number,
   waiting: unknown[] = [],
+  extraSettings: Record<string, unknown> = {},
 ) {
   const tx = {
     organization: {
-      findUniqueOrThrow: jest
-        .fn()
-        .mockResolvedValue({ settings: { leadSchedule: stored, other: 1 } }),
+      findUniqueOrThrow: jest.fn().mockResolvedValue({
+        // The schedule from before the teams is Acquisition's.
+        settings: { leadSchedule: stored, other: 1, ...extraSettings },
+      }),
       update: jest.fn().mockResolvedValue({}),
     },
     lead: {
@@ -48,9 +53,10 @@ function createService(
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
   const leads = {
     telemarketers: jest.fn().mockResolvedValue([
-      { id: 'user-a', status: 'ACTIVE' },
-      { id: 'user-b', status: 'ACTIVE' },
-      { id: 'user-off', status: 'SUSPENDED' },
+      { id: 'user-a', status: 'ACTIVE', team: 'ACQUISITION' },
+      { id: 'user-b', status: 'ACTIVE', team: 'ACQUISITION' },
+      { id: 'user-off', status: 'SUSPENDED', team: 'ACQUISITION' },
+      { id: 'user-conv', status: 'ACTIVE', team: 'CONVERSION' },
     ]),
   };
   const service = new LeadScheduleService(
@@ -63,6 +69,69 @@ function createService(
 }
 
 describe('daily hand-out', () => {
+  it('gives each team only its own people and its own category of numbers', async () => {
+    const { service, tx } = createService(
+      schedule,
+      200,
+      [],
+      // Conversion has its own schedule beside Acquisition's.
+      { leadSchedules: { CONVERSION: schedule } },
+    );
+
+    const run = await service.handOut('org-1', fridayMorning, 'CONVERSION');
+
+    expect(run).toMatchObject({ assigned: 50, people: 1 });
+    expect(
+      (tx.lead.findMany.mock.calls[0][0] as { where?: unknown }).where,
+    ).toMatchObject({
+      assignedToId: null,
+      category: 'CONVERSION',
+    });
+    expect(tx.lead.updateMany.mock.calls[0][0].data).toMatchObject({
+      assignedToId: 'user-conv',
+    });
+    // Saved under the team, leaving every other setting alone.
+    const saved = tx.organization.update.mock.calls[0][0].data.settings;
+    expect(saved.leadSchedules.CONVERSION.lastRun.assigned).toBe(50);
+    expect(saved.other).toBe(1);
+  });
+
+  it('accepts only days of the current month that have not passed, never a Sunday', () => {
+    const pick = (dates: string[], saved: string[] = []) =>
+      checkDates(dates, saved, fridayMorning);
+
+    // Today and later days, sorted, without repeats.
+    expect(pick(['2026-12-15', '2026-12-04', '2026-12-15'])).toEqual([
+      '2026-12-04',
+      '2026-12-15',
+    ]);
+    // Thursday the 3rd has passed.
+    expect(() => pick(['2026-12-03'])).toThrow(BadRequestException);
+    // Sunday the 6th.
+    expect(() => pick(['2026-12-06'])).toThrow(BadRequestException);
+    // Another month, and a day that does not exist.
+    expect(() => pick(['2027-01-05'])).toThrow(BadRequestException);
+    expect(() => pick(['2026-12-32'])).toThrow(BadRequestException);
+    // A passed day that was already saved stays: it is the record of that day.
+    expect(pick(['2026-12-03', '2026-12-08'], ['2026-12-03'])).toEqual([
+      '2026-12-03',
+      '2026-12-08',
+    ]);
+  });
+
+  it('ignores what older schedules stored: days of the week are no longer used', async () => {
+    const { service } = createService(
+      {
+        ...schedule,
+        dates: [4, 31] as never,
+        days: [1, 2, 3],
+        repeat: 'WEEK',
+      } as never,
+      10,
+    );
+    expect(await service.handOut('org-1', fridayMorning)).toBeNull();
+  });
+
   it('is due on a chosen day once the time has passed, and only once a day', () => {
     expect(isDue(schedule, fridayMorning)).toBe(true);
     // 07:30 in Nairobi.
@@ -116,7 +185,7 @@ describe('daily hand-out', () => {
       expect.objectContaining({
         action: 'lead.assigned',
         actorId: 'user-lead',
-        metadata: { count: 50, scheduled: true },
+        metadata: { count: 50, scheduled: true, team: 'ACQUISITION' },
       }),
       tx,
     );
@@ -126,7 +195,10 @@ describe('daily hand-out', () => {
         data: {
           settings: expect.objectContaining({
             other: 1,
-            leadSchedule: expect.objectContaining({ lastRun: run }),
+            // Saved under the team from now on.
+            leadSchedules: {
+              ACQUISITION: expect.objectContaining({ lastRun: run }),
+            },
           }),
         },
       }),

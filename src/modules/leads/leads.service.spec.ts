@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { LeadsService, TRACKING_WINDOW_DAYS } from './leads.service';
+import { maxImportRows } from './dto/lead.dto';
 import { AuthUser } from '@/types/auth-user.interface';
 
 const telemarketer: AuthUser = {
@@ -42,6 +43,8 @@ function createService() {
       groupBy: jest.fn().mockResolvedValue([]),
     },
     user: { findMany: jest.fn().mockResolvedValue([]) },
+    // Where each person is placed decides their team.
+    employee: { findMany: jest.fn().mockResolvedValue([]) },
     leadDeposit: {
       groupBy: jest.fn().mockResolvedValue([]),
       aggregate: jest.fn().mockResolvedValue({ _sum: { amount: null } }),
@@ -57,6 +60,49 @@ function createService() {
 }
 
 describe('LeadsService', () => {
+  it("lists one day's numbers: the whole East Africa day, nothing either side", async () => {
+    const { service, prisma } = createService();
+
+    await service.findAll({ assignedOn: '2026-12-09' }, telemarketer);
+
+    const { where } = prisma.lead.findMany.mock.calls[0][0];
+    expect(where.assignedToId).toBe('user-tm');
+    expect(where.assignedAt).toEqual({
+      // Midnight in Nairobi is 21:00 the evening before in UTC.
+      gte: new Date('2026-12-08T21:00:00Z'),
+      lt: new Date('2026-12-09T21:00:00Z'),
+    });
+  });
+
+  it('takes no more numbers per upload than LEADS_MAX_IMPORT_ROWS allows', async () => {
+    const before = process.env.LEADS_MAX_IMPORT_ROWS;
+    process.env.LEADS_MAX_IMPORT_ROWS = '2';
+    try {
+      expect(maxImportRows()).toBe(2);
+      const { service } = createService();
+      await expect(
+        service.import(
+          {
+            leads: [
+              { phone: '0712345671' },
+              { phone: '0712345672' },
+              { phone: '0712345673' },
+            ],
+          } as never,
+          lead,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'IMPORT_TOO_LARGE' } });
+
+      process.env.LEADS_MAX_IMPORT_ROWS = 'lots';
+      expect(maxImportRows()).toBe(5000);
+      process.env.LEADS_MAX_IMPORT_ROWS = '999999';
+      expect(maxImportRows()).toBe(20000);
+    } finally {
+      if (before === undefined) delete process.env.LEADS_MAX_IMPORT_ROWS;
+      else process.env.LEADS_MAX_IMPORT_ROWS = before;
+    }
+  });
+
   it('shows a telemarketer only the numbers assigned to them', async () => {
     const { service, prisma } = createService();
 
@@ -295,21 +341,26 @@ describe('LeadsService bulk delete', () => {
   });
 });
 
-describe('LeadsService and registered numbers', () => {
-  it('never hands a number that already plays to a telemarketer', async () => {
+describe('LeadsService and teams', () => {
+  it("gives a person only numbers of their own team's category", async () => {
     const { service, prisma, tx } = createService();
     prisma.user.findMany.mockResolvedValue([{ id: 'user-tm' }]);
 
+    // Not placed in a team: Acquisition, which never gets a player.
     await service.assign({ takeUnassigned: 50, userId: 'user-tm' }, lead);
+    expect(tx.lead.findMany.mock.calls[0][0].where).toMatchObject({
+      assignedToId: null,
+      category: 'ACQUISITION',
+    });
 
-    expect(tx.lead.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          assignedToId: null,
-          registeredAt: null,
-        }),
-      }),
-    );
+    // Placed in Conversion: players who have not deposited yet.
+    prisma.employee.findMany.mockResolvedValue([
+      { userId: 'user-tm', department: { name: 'Conversion' } },
+    ]);
+    await service.assign({ takeUnassigned: 50, userId: 'user-tm' }, lead);
+    expect(tx.lead.findMany.mock.calls[1][0].where).toMatchObject({
+      category: 'CONVERSION',
+    });
   });
 
   it('still lets any number be moved back to the pool', async () => {
@@ -318,7 +369,7 @@ describe('LeadsService and registered numbers', () => {
     await service.assign({ leadIds: ['a'], userId: null }, lead);
 
     expect(tx.lead.findMany.mock.calls[0][0].where).not.toHaveProperty(
-      'registeredAt',
+      'category',
     );
   });
 });

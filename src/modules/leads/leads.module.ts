@@ -3,6 +3,7 @@ import { AuditModule } from '@/modules/audit/audit.module';
 import { PlatformModule } from '@/modules/platform/platform.module';
 import { LeadPerformanceService } from './lead-performance.service';
 import { LeadScheduleService } from './lead-schedule.service';
+import { LeadTeamsService } from './lead-teams.service';
 import { LeadTrackingService } from './lead-tracking.service';
 import { ReferralsController } from './referrals.controller';
 import { ReferralsService } from './referrals.service';
@@ -18,6 +19,7 @@ import { LeadsService } from './leads.service';
     LeadTrackingService,
     LeadPerformanceService,
     LeadScheduleService,
+    LeadTeamsService,
     ReferralsService,
   ],
   exports: [LeadsService],

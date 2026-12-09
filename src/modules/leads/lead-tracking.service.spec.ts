@@ -17,11 +17,17 @@ function createService(options: {
   linkCredits?: number;
   /** Earliest sign-up among them. */
   linkedSince?: Date;
+  /** Leave the whole transaction history still to be read. */
+  wholeHistory?: boolean;
   users?: unknown[];
   transactions?: unknown[];
   firstCall?: { calledAt: Date } | null;
 }) {
   const store = new Map<string, string>();
+  // The once-only reading of the whole history is done, unless a test wants it.
+  if (!options.wholeHistory) {
+    store.set('leads:tracking:deposit-history-done', '2026-12-01T00:00:00Z');
+  }
   const prisma = {
     lead: {
       findMany: jest
@@ -33,6 +39,7 @@ function createService(options: {
       update: jest.fn().mockResolvedValue({}),
       findUnique: jest.fn().mockResolvedValue({ creditedToId: null }),
     },
+    $executeRaw: jest.fn().mockResolvedValue(0),
     leadDeposit: {
       createMany: jest.fn(async ({ data }: { data: unknown[] }) => ({
         count: data.length,
@@ -76,13 +83,17 @@ function createService(options: {
       since: options.linkedSince ?? null,
     }),
   };
+  const teams = {
+    sync: jest.fn().mockResolvedValue({ moved: 0, returned: 0 }),
+  };
   const service = new LeadTrackingService(
     prisma as never,
     redis as never,
     platform as never,
     referrals as never,
+    teams as never,
   );
-  return { service, prisma, platform, store, referrals };
+  return { service, prisma, platform, store, referrals, teams };
 }
 
 const lead = {
@@ -372,7 +383,30 @@ describe('LeadTrackingService', () => {
       expect(JSON.parse(store.get('leads:tracking:history')!)).toEqual({
         links: 'link-1',
         page: 101,
+        linkIds: ['link-1'],
       });
+    });
+
+    it('reads the whole history once, to know when every player last deposited', async () => {
+      const { service, platform, referrals, prisma, store, teams } =
+        createService({ wholeHistory: true });
+      platform.listTransactions.mockReset();
+      platform.listTransactions.mockImplementation(async (page: number) => ({
+        transactions: pages[page] ?? [],
+      }));
+
+      await service.run();
+
+      // Every page to the end, not only back to some date.
+      expect(platform.listTransactions).toHaveBeenCalledWith(4, 100);
+      expect(store.has('leads:tracking:deposit-history-done')).toBe(true);
+      // Players are remembered by a hash, never by the number.
+      const written = JSON.stringify(prisma.$executeRaw.mock.calls);
+      expect(written).not.toContain('254700000001');
+      expect(written).not.toContain('0700000001');
+      expect(referrals.markHistoryRead).toHaveBeenCalled();
+      // Then every number is sorted into its team.
+      expect(teams.sync).toHaveBeenCalledTimes(1);
     });
 
     it('has nothing to read when nobody signed up through it', async () => {

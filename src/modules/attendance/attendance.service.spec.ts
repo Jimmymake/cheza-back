@@ -53,7 +53,11 @@ describe('AttendanceService', () => {
       expect.objectContaining({
         where: expect.objectContaining({
           organizationId: 'org-1',
-          departmentId: 'dep-tm',
+          // Their department and the teams inside it.
+          OR: [
+            { departmentId: 'dep-tm' },
+            { department: { parentId: 'dep-tm' } },
+          ],
           deletedAt: null,
         }),
       }),

@@ -4,14 +4,17 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CallOutcome, Prisma } from '@prisma/client';
+import { CallOutcome, LeadCategory, Prisma } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
+import { TEAMS, Team, teamsOf } from './lead-teams';
 import {
   AssignLeadsDto,
   DeleteLeadsDto,
   ImportLeadsDto,
+  LeadDaysQueryDto,
+  maxImportRows,
   LeadQueryDto,
   LogCallDto,
 } from './dto/lead.dto';
@@ -21,6 +24,9 @@ import { normalizePhone } from './phone.util';
 export const TRACKING_WINDOW_DAYS = 30;
 const TELEMARKETER_ROLE = 'TELEMARKETER';
 const LEAD_ROLE = 'TELEMARKETER_LEAD';
+/** East Africa Time is always three hours ahead of UTC. */
+const EAT_OFFSET_MS = 3 * 60 * 60 * 1000;
+
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -82,6 +88,20 @@ export class LeadsService {
         throw new BadRequestException(
           'assignedTo must be a user id or "unassigned"',
         );
+    }
+    if (query.category) where.category = query.category;
+    if (query.assignedOn) {
+      // The whole day in East Africa Time, which is always three hours ahead.
+      const start = new Date(`${query.assignedOn}T00:00:00+03:00`);
+      if (Number.isNaN(start.getTime())) {
+        throw new BadRequestException('assignedOn is not a real date');
+      }
+      where.assignedAt = {
+        gte: start,
+        lt: new Date(start.getTime() + 24 * 60 * 60 * 1000),
+      };
+      // A day's numbers are numbers somebody holds.
+      where.assignedToId ??= { not: null };
     }
     if (query.stage === 'not_called') where.callCount = 0;
     if (query.stage === 'called') where.callCount = { gt: 0 };
@@ -151,6 +171,39 @@ export class LeadsService {
    * The ids of the first `take` numbers in a list, in the order the list shows
    * them, so the lead can tick 50 or 140 in a row without paging through.
    */
+  /**
+   * For the calendar above the list: each day of a month on which numbers
+   * were given out, with how many and how many are still not called. A
+   * telemarketer gets their own; the lead gets everyone's, or one person's.
+   */
+  async days(query: LeadDaysQueryDto, user: AuthUser, now = new Date()) {
+    const today = new Date(now.getTime() + EAT_OFFSET_MS)
+      .toISOString()
+      .slice(0, 10);
+    const month = query.month ?? today.slice(0, 7);
+    const start = new Date(`${month}-01T00:00:00+03:00`);
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + 1);
+
+    const holder = seesAll(user) ? query.assignedTo : user.userId;
+    const rows = await this.prisma.$queryRaw<
+      Array<{ day: string; total: number; notCalled: number }>
+    >`
+      SELECT to_char(assigned_at + interval '3 hours', 'YYYY-MM-DD') AS day,
+             count(*)::int AS total,
+             count(*) FILTER (WHERE call_count = 0)::int AS "notCalled"
+      FROM leads
+      WHERE organization_id = ${user.organizationId}::uuid
+        AND deleted_at IS NULL
+        AND assigned_to_id IS NOT NULL
+        AND assigned_at >= ${start}
+        AND assigned_at < ${end}
+        ${holder ? Prisma.sql`AND assigned_to_id = ${holder}::uuid` : Prisma.empty}
+      GROUP BY 1
+      ORDER BY 1`;
+    return { month, today, days: rows };
+  }
+
   async firstIds(query: LeadQueryDto, take: number, user: AuthUser) {
     const leads = await this.prisma.lead.findMany({
       where: this.filter(query, user),
@@ -181,7 +234,11 @@ export class LeadsService {
       seesAll(user)
         ? // Numbers that can still be handed out: a player is never assigned.
           this.prisma.lead.count({
-            where: { ...base, assignedToId: null, registeredAt: null },
+            where: {
+              ...base,
+              assignedToId: null,
+              category: { in: [...TEAMS] },
+            },
           })
         : Promise.resolve(0),
       this.prisma.lead.count({ where: { ...base, callCount: 0 } }),
@@ -210,8 +267,27 @@ export class LeadsService {
       where: { lead: base },
       _sum: { amount: true },
     });
+    const byCategory = await this.prisma.lead.groupBy({
+      by: ['category'],
+      where: base,
+      _count: { _all: true },
+    });
+    const categories = Object.fromEntries(
+      Object.values(LeadCategory).map((category) => [
+        category,
+        byCategory.find((row) => row.category === category)?._count._all ?? 0,
+      ]),
+    ) as Record<LeadCategory, number>;
     return {
       outcomes,
+      /** How many of these numbers stand in each category. */
+      categories,
+      /** The caller's own team, for someone who works numbers. */
+      team: seesAll(user)
+        ? null
+        : ((await teamsOf(this.prisma, user.organizationId, [user.userId])).get(
+            user.userId,
+          ) ?? null),
       /** Money paid in by called players while their number was watched. */
       depositAmount: (paidIn._sum.amount ?? new Prisma.Decimal(0)).toFixed(2),
       scope: seesAll(user) ? 'all' : 'mine',
@@ -308,6 +384,13 @@ export class LeadsService {
    * says how many of each there were.
    */
   async import(dto: ImportLeadsDto, user: AuthUser) {
+    const limit = maxImportRows();
+    if (dto.leads.length > limit) {
+      throw new BadRequestException({
+        code: 'IMPORT_TOO_LARGE',
+        message: `Upload at most ${limit.toLocaleString('en')} numbers at a time`,
+      });
+    }
     const organizationId = user.organizationId;
     if (dto.assignToUserId) {
       await this.assertTelemarketer(organizationId, dto.assignToUserId);
@@ -408,6 +491,11 @@ export class LeadsService {
     const organizationId = user.organizationId;
     const toUserId = dto.userId;
     if (toUserId) await this.assertTelemarketer(organizationId, toUserId);
+    // A person is only given numbers of their own team: Acquisition never
+    // gets a player, Conversion only players who have not deposited, and so on.
+    const team = toUserId
+      ? (await teamsOf(this.prisma, organizationId, [toUserId])).get(toUserId)
+      : undefined;
 
     const moved = await this.prisma.$transaction(async (tx) => {
       const leads = await tx.lead.findMany({
@@ -417,9 +505,8 @@ export class LeadsService {
           ...(dto.takeUnassigned !== undefined
             ? { assignedToId: null }
             : { id: { in: dto.leadIds ?? [] } }),
-          // Someone who already plays on ChezaScore is never given to a
-          // telemarketer. Moving numbers back to the pool is not affected.
-          ...(toUserId ? { registeredAt: null } : {}),
+          // Moving numbers back to the pool is not affected.
+          ...(team ? { category: team } : {}),
         },
         select: { id: true, assignedToId: true },
         orderBy: POOL_ORDER,
@@ -616,7 +703,7 @@ export class LeadsService {
    * role they hold.
    */
   async telemarketers(organizationId: string) {
-    return this.prisma.user.findMany({
+    const members = await this.prisma.user.findMany({
       where: {
         deletedAt: null,
         memberships: { some: { organizationId } },
@@ -634,6 +721,16 @@ export class LeadsService {
       },
       orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
     });
+    // Acquisition, Conversion or Retention: from where each person is placed.
+    const teams = await teamsOf(
+      this.prisma,
+      organizationId,
+      members.map((member) => member.id),
+    );
+    return members.map((member) => ({
+      ...member,
+      team: teams.get(member.id) ?? ('ACQUISITION' as Team),
+    }));
   }
 
   private async assertTelemarketer(organizationId: string, userId: string) {

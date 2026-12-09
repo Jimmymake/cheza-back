@@ -18,8 +18,13 @@ import {
   AssignLeadsDto,
   DeleteLeadsDto,
   ImportLeadsDto,
+  maxImportRows,
   LeadIdsQueryDto,
+  LeadDaysQueryDto,
   LeadQueryDto,
+  LeadTeamQueryDto,
+  LeadTeamSettingsDto,
+  MoveLeadsDto,
   LeadScheduleDto,
   LeadSummaryQueryDto,
   LogCallDto,
@@ -27,6 +32,7 @@ import {
 } from './dto/lead.dto';
 import { LeadPerformanceService } from './lead-performance.service';
 import { LeadScheduleService } from './lead-schedule.service';
+import { LeadTeamsService } from './lead-teams.service';
 import { LeadTrackingService } from './lead-tracking.service';
 import { LeadsService } from './leads.service';
 
@@ -41,6 +47,7 @@ export class LeadsController {
   constructor(
     private readonly leads: LeadsService,
     private readonly tracking: LeadTrackingService,
+    private readonly teams: LeadTeamsService,
     private readonly performance: LeadPerformanceService,
     private readonly schedule: LeadScheduleService,
   ) {}
@@ -49,6 +56,13 @@ export class LeadsController {
   @RequirePermissions('lead:read')
   findAll(@Query() query: LeadQueryDto, @CurrentUser() user: AuthUser) {
     return this.leads.findAll(query, user);
+  }
+
+  /** The days of a month that had numbers given out, for the calendar. */
+  @Get('days')
+  @RequirePermissions('lead:read')
+  days(@Query() query: LeadDaysQueryDto, @CurrentUser() user: AuthUser) {
+    return this.leads.days(query, user);
   }
 
   @Get('summary')
@@ -94,14 +108,43 @@ export class LeadsController {
   /** The daily hand-out of unassigned numbers, and when it last ran. */
   @Get('schedule')
   @RequirePermissions('lead:assign')
-  getSchedule(@CurrentUser() user: AuthUser) {
-    return this.schedule.get(user);
+  getSchedule(@Query() query: LeadTeamQueryDto, @CurrentUser() user: AuthUser) {
+    return this.schedule.get(user, query.team);
   }
 
   @Put('schedule')
   @RequirePermissions('lead:assign')
-  setSchedule(@Body() dto: LeadScheduleDto, @CurrentUser() user: AuthUser) {
-    return this.schedule.update(dto, user);
+  setSchedule(
+    @Query() query: LeadTeamQueryDto,
+    @Body() dto: LeadScheduleDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.schedule.update(dto, user, query.team);
+  }
+
+  /** The three teams: who is in each and how many numbers wait for them. */
+  @Get('teams')
+  @RequirePermissions('lead:read:all')
+  teamsOverview(@CurrentUser() user: AuthUser) {
+    return this.teams.overview(user);
+  }
+
+  /** Days without a deposit before a player goes to Retention. Super Admin only. */
+  @Put('teams/settings')
+  @RequirePermissions('lead:read:all')
+  setTeamSettings(
+    @Body() dto: LeadTeamSettingsDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.teams.updateSettings(dto, user);
+  }
+
+  /** Places numbers in a category by hand, or gives them back to the system. */
+  @Post('category')
+  @HttpCode(200)
+  @RequirePermissions('lead:assign')
+  moveCategory(@Body() dto: MoveLeadsDto, @CurrentUser() user: AuthUser) {
+    return this.teams.move(dto, user);
   }
 
   /** Whether ChezaScore tracking is set up, and when it last ran. */
@@ -117,6 +160,13 @@ export class LeadsController {
   @RequirePermissions('lead:read:all')
   runTracking() {
     return this.tracking.run();
+  }
+
+  /** How many numbers one upload may hold (LEADS_MAX_IMPORT_ROWS). */
+  @Get('import/limit')
+  @RequirePermissions('lead:create')
+  importLimit() {
+    return { maxRows: maxImportRows() };
   }
 
   @Post('import')
