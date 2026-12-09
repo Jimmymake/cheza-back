@@ -7,6 +7,7 @@ import { CallOutcome, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import { PerformanceQueryDto } from './dto/lead.dto';
+import { countFromOf } from './lead-teams';
 import { LeadsService } from './leads.service';
 
 /** Days are counted the way the team works them: East Africa Time, no summer time. */
@@ -126,8 +127,9 @@ export class LeadPerformanceService {
 
   /** Everyone's totals for the period, and the team's figures per day. */
   async team(query: PerformanceQueryDto, user: AuthUser) {
-    const range = this.range(query);
     const organizationId = user.organizationId;
+    const countFrom = await this.countFrom(organizationId);
+    const range = this.range(query, countFrom);
     const [members, rows] = await Promise.all([
       this.leads.telemarketers(organizationId),
       this.collect(organizationId, range),
@@ -198,6 +200,8 @@ export class LeadPerformanceService {
       from: range.from,
       to: range.to,
       timeZone: REPORT_TIME_ZONE,
+      /** When the figures were last reset; nothing from before is counted. */
+      countFrom,
       totals: {
         ...this.totals(days, rows.reached),
         depositAmount: money(rows.amounts),
@@ -215,8 +219,9 @@ export class LeadPerformanceService {
 
   /** One person's work over the period. */
   async person(userId: string, query: PerformanceQueryDto, user: AuthUser) {
-    const range = this.range(query);
     const organizationId = user.organizationId;
+    const countFrom = await this.countFrom(organizationId);
+    const range = this.range(query, countFrom);
     const person = await this.prisma.user.findFirst({
       where: { id: userId, memberships: { some: { organizationId } } },
       select: {
@@ -251,6 +256,8 @@ export class LeadPerformanceService {
       from: range.from,
       to: range.to,
       timeZone: REPORT_TIME_ZONE,
+      /** When the figures were last reset; nothing from before is counted. */
+      countFrom,
       totals: {
         ...this.totals(days, rows.reached),
         depositAmount: money(rows.amounts),
@@ -307,7 +314,19 @@ export class LeadPerformanceService {
     return [...byDay.values()];
   }
 
-  private range(query: PerformanceQueryDto): Range {
+  /** The moment the Super Admin last reset the figures, if ever. */
+  private async countFrom(organizationId: string): Promise<Date | null> {
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { settings: true },
+    });
+    return countFromOf(organization?.settings ?? null);
+  }
+
+  private range(
+    query: PerformanceQueryDto,
+    countFrom: Date | null = null,
+  ): Range {
     const to = query.to ?? today();
     const from =
       query.from ?? isoDay(dayTime(to) - (DEFAULT_DAYS - 1) * DAY_MS);
@@ -327,7 +346,8 @@ export class LeadPerformanceService {
     return {
       from,
       to,
-      start: dbTime(first - shift),
+      // After a reset nothing from before it is counted.
+      start: dbTime(Math.max(first - shift, countFrom?.getTime() ?? 0)),
       end: dbTime(last + DAY_MS - shift),
       days: Array.from({ length: count }, (_, index) =>
         isoDay(first + index * DAY_MS),

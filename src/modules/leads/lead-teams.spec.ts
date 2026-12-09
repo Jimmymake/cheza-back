@@ -1,6 +1,8 @@
 import { ForbiddenException } from '@nestjs/common';
 import {
   categoryFor,
+  countFromOf,
+  withCountFrom,
   firstDepositDaysOf,
   phoneHash,
   quietDaysOf,
@@ -258,6 +260,23 @@ describe('LeadTeamsService', () => {
       data: { assignedToId: null, assignedAt: null },
     });
     expect(result.returned).toBe(50);
+  });
+});
+
+describe('resetting the figures', () => {
+  it('keeps the reset moment when the other settings are saved, and can be undone', () => {
+    const reset = withCountFrom(
+      { leadTeams: { quietDays: 21 } },
+      new Date('2026-12-09T10:00:00Z'),
+    ) as never;
+    expect(countFromOf(reset)).toEqual(new Date('2026-12-09T10:00:00Z'));
+    expect(quietDaysOf(reset)).toBe(21);
+    // Changing the quiet days later does not bring the old figures back.
+    expect(countFromOf(withQuietDays(reset, 30) as never)).toEqual(
+      new Date('2026-12-09T10:00:00Z'),
+    );
+    expect(countFromOf(withCountFrom(reset, null) as never)).toBeNull();
+    expect(countFromOf(null)).toBeNull();
   });
 });
 

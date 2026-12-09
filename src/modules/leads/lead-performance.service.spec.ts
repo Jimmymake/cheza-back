@@ -19,7 +19,10 @@ const amina = {
 };
 
 /** Results in the order the service asks: calls, numbers, reached, outcomes, registered, deposited. */
-function createService(results: unknown[][] = [[], [], [], [], [], []]) {
+function createService(
+  results: unknown[][] = [[], [], [], [], [], []],
+  settings?: object,
+) {
   const queryRaw = jest.fn();
   for (const result of results) queryRaw.mockResolvedValueOnce(result);
   // Deposit amounts, asked for last.
@@ -33,6 +36,9 @@ function createService(results: unknown[][] = [[], [], [], [], [], []]) {
       findFirst: jest.fn().mockResolvedValue(amina),
     },
     telemarketerTeam: { findMany: jest.fn().mockResolvedValue([]) },
+    organization: {
+      findUnique: jest.fn().mockResolvedValue({ settings: settings ?? {} }),
+    },
   };
   const leads = { telemarketers: jest.fn().mockResolvedValue([amina]) };
   const service = new LeadPerformanceService(prisma as never, leads as never);
@@ -215,5 +221,22 @@ describe('LeadPerformanceService', () => {
         activeDays: 1,
       },
     ]);
+  });
+
+  it('counts nothing from before the figures were reset', async () => {
+    const { service, prisma } = createService(undefined, {
+      leadTeams: { countFrom: '2026-12-02T09:00:00.000Z' },
+    });
+
+    const result = await service.team(
+      { from: '2026-12-01', to: '2026-12-03' },
+      viewer,
+    );
+
+    expect(result.countFrom).toEqual(new Date('2026-12-02T09:00:00.000Z'));
+    // The period asked for starts on the 1st; the database is asked from the reset.
+    const asked = JSON.stringify(prisma.$queryRaw.mock.calls[0]);
+    expect(asked).toContain('2026-12-02 09:00:00.000');
+    expect(asked).not.toContain('2026-11-30 21:00:00.000');
   });
 });

@@ -29,6 +29,7 @@ import {
   LeadSummaryQueryDto,
   LogCallDto,
   PerformanceQueryDto,
+  ResetFiguresDto,
 } from './dto/lead.dto';
 import { LeadPerformanceService } from './lead-performance.service';
 import { LeadScheduleService } from './lead-schedule.service';
@@ -92,6 +93,13 @@ export class LeadsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.performance.team(query, user);
+  }
+
+  /** Starts everyone's figures again from now, or undoes that. Nothing is deleted. */
+  @Post('performance/reset')
+  @RequirePermissions('telemarketing:report:read')
+  resetFigures(@Body() dto: ResetFiguresDto, @CurrentUser() user: AuthUser) {
+    return this.teams.resetFigures(dto.reset, user);
   }
 
   /** The caller's own calls, registrations and deposits over a period. */

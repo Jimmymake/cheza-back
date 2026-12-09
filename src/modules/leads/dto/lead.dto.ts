@@ -295,3 +295,9 @@ export class DeleteLeadsDto {
   @IsBoolean()
   all?: boolean;
 }
+
+/** true starts the figures again from now; false undoes the reset. */
+export class ResetFiguresDto {
+  @IsBoolean()
+  reset!: boolean;
+}

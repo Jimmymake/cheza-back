@@ -10,9 +10,11 @@ import {
   DEFAULT_QUIET_DAYS,
   TEAMS,
   Team,
+  countFromOf,
   firstDepositDaysOf,
   quietDaysOf,
   teamsOf,
+  withCountFrom,
   withTeamSettings,
 } from './lead-teams';
 import { PlatformDeposit } from './platform-records';
@@ -133,6 +135,49 @@ export class LeadTeamsService {
     // Players move between Active and Retention under the new rule at once.
     await this.sync();
     return this.overview(user);
+  }
+
+  /**
+   * Starts everyone's figures again from this moment, or with `reset: false`
+   * undoes that. Nothing is deleted: calls, registrations and deposits stay
+   * in the database, they are only left out of Performance and "My results".
+   */
+  async resetFigures(reset: boolean, user: AuthUser) {
+    if (!user.roles.includes('SUPER_ADMIN')) {
+      throw new ForbiddenException({
+        code: 'SUPER_ADMIN_ONLY',
+        message: 'Only the Super Admin can reset the figures',
+      });
+    }
+    const organizationId = user.organizationId;
+    const countFrom = reset ? new Date() : null;
+    await this.prisma.$transaction(async (tx) => {
+      const organization = await tx.organization.findUniqueOrThrow({
+        where: { id: organizationId },
+        select: { settings: true },
+      });
+      await tx.organization.update({
+        where: { id: organizationId },
+        data: { settings: withCountFrom(organization.settings, countFrom) },
+      });
+      await this.audit.log(
+        {
+          organizationId,
+          actorId: user.userId,
+          action: reset ? 'lead.figures_reset' : 'lead.figures_reset_undone',
+          category: 'lead',
+          targetType: 'organization',
+          targetId: organizationId,
+          correlationId: user.requestId,
+          metadata: {
+            countFrom,
+            before: countFromOf(organization.settings),
+          },
+        },
+        tx,
+      );
+    });
+    return { countFrom };
   }
 
   /**

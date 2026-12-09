@@ -96,6 +96,41 @@ export function withTeamSettings(
     [SETTINGS_KEY]: {
       quietDays: days.quietDays ?? quietDaysOf(settings),
       firstDepositDays: days.firstDepositDays ?? firstDepositDaysOf(settings),
+      ...(countFromOf(settings)
+        ? { countFrom: countFromOf(settings)!.toISOString() }
+        : {}),
+    },
+  } as unknown as Prisma.InputJsonValue;
+}
+
+/**
+ * The moment the telemarketers' figures were last reset: Performance and
+ * "My results" count nothing from before it. Null when never reset.
+ */
+export function countFromOf(settings: Prisma.JsonValue | null): Date | null {
+  const stored =
+    settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? (settings[SETTINGS_KEY] as { countFrom?: unknown } | undefined)
+      : undefined;
+  const time = Date.parse(String(stored?.countFrom ?? ''));
+  return Number.isNaN(time) ? null : new Date(time);
+}
+
+/** Sets the reset moment, or with null takes it away again. */
+export function withCountFrom(
+  settings: Prisma.JsonValue | null,
+  countFrom: Date | null,
+): Prisma.InputJsonValue {
+  const current =
+    settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? settings
+      : {};
+  return {
+    ...current,
+    [SETTINGS_KEY]: {
+      quietDays: quietDaysOf(settings),
+      firstDepositDays: firstDepositDaysOf(settings),
+      ...(countFrom ? { countFrom: countFrom.toISOString() } : {}),
     },
   } as unknown as Prisma.InputJsonValue;
 }
