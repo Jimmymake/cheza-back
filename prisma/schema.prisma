@@ -351,6 +351,8 @@ model Employee {
   designationId    String?          @map("designation_id") @db.Uuid
   jobTitle         String?          @map("job_title")
   employmentStatus EmploymentStatus @default(ACTIVE) @map("employment_status")
+  /// Day or night: decides when they are expected and so when they are late.
+  shift            WorkShift        @default(DAY)
   hireDate         DateTime?        @map("hire_date") @db.Date
   terminationDate  DateTime?        @map("termination_date") @db.Date
   managerId        String?          @map("manager_id") @db.Uuid
@@ -857,6 +859,11 @@ model LeadDeposit {
   @@map("lead_deposits")
 }
 
+enum WorkShift {
+  DAY
+  NIGHT
+}
+
 enum AttendanceStatus {
   PRESENT
   LATE
@@ -874,7 +881,17 @@ model Attendance {
   date           DateTime         @db.Date
   status         AttendanceStatus
   note           String?
+  /// The employee's own user when they checked in; the supervisor on a correction.
   markedById     String           @map("marked_by_id") @db.Uuid
+  /// The shift worked. A night shift belongs to the day it started on.
+  shift          WorkShift?
+  checkInAt      DateTime?        @map("check_in_at")
+  checkOutAt     DateTime?        @map("check_out_at")
+  checkInIp      String?          @map("check_in_ip")
+  checkOutIp     String?          @map("check_out_ip")
+  /// Set when a supervisor changed the times or the status by hand.
+  correctedById  String?          @map("corrected_by_id") @db.Uuid
+  correctedAt    DateTime?        @map("corrected_at")
   employee       Employee         @relation(fields: [employeeId], references: [id], onDelete: Cascade)
   createdAt      DateTime         @default(now()) @map("created_at")
   updatedAt      DateTime         @updatedAt @map("updated_at")

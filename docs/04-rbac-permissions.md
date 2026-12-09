@@ -82,6 +82,7 @@ leave:create
 leave:approve
 attendance:read
 attendance:manage
+attendance:anywhere
 ```
 
 ### Organizations and security reporting

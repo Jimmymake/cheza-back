@@ -39,7 +39,11 @@ const permissionCatalog: Array<[string, string]> = [
   ['leave:approve', 'Approve leave requests'],
   ['attendance:read', 'View the attendance register for your own department'],
   ['attendance:read:all', "View every department's attendance"],
-  ['attendance:manage', 'Mark the attendance register'],
+  ['attendance:manage', 'Correct the attendance register and set shifts'],
+  [
+    'attendance:anywhere',
+    'Check in and out from anywhere, not only from the office',
+  ],
   ['organization:read', 'View organizations'],
   ['organization:manage', 'Manage organizations'],
   ['organization_member:read', 'View organization members'],

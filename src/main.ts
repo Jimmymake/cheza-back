@@ -21,6 +21,12 @@ async function bootstrap(): Promise<void> {
   const port = config.get<number>('port') ?? 3000;
   const origins = config.get<string[]>('corsOrigins') ?? [];
 
+  // Behind a reverse proxy the caller's address arrives in a header. The
+  // office-address check for attendance needs the real one, so say how many
+  // proxies stand in front (TRUST_PROXY=1 for a single nginx).
+  const trustProxy = config.get<number>('trustProxy') ?? 0;
+  if (trustProxy > 0) app.set('trust proxy', trustProxy);
+
   app.use(cookieParser());
   app.useGlobalPipes(
     new ValidationPipe({

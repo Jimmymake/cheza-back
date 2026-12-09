@@ -1,29 +1,40 @@
-# 16 — Attendance
+# Attendance
 
-The daily staff register. A supervisor marks each person each morning; nobody clocks in for themselves. Code: `src/modules/attendance/`.
+Everyone checks themselves in when they start and out when they finish. Nobody marks the register for them. A supervisor can only correct a day afterwards, and the correction is recorded.
 
-## Who does what
+## Flow
 
-| Permission | Meaning |
-|---|---|
-| `attendance:read` | See the register and monthly summary for your own department |
-| `attendance:read:all` | See every department |
-| `attendance:manage` | Mark the register, for the people you can see |
+1. The strip at the top of every page shows the person's next step: **Check in**, **Check out**, or the hours they worked.
+2. Pressing the button emails a six-digit code (valid 10 minutes, 5 tries, once). Entering it records the time. This code is asked of everybody and has nothing to do with the two-step sign-in permission.
+3. Without the permission `attendance:anywhere` the request must come from one of the office addresses. The Super Admin always may.
+4. Finance (`attendance:read:all`) and supervisors (`attendance:read`, own department and its teams) see the register: check-in, check-out, hours, status and work done, grouped by department.
 
-"Your own department" is the department on the caller's own employee record. Starting permissions: the Lead Telemarketer has `attendance:read` and `attendance:manage` (marks the Telemarketers), Finance has `attendance:read` and `attendance:read:all` (reads everyone, marks nobody), and the Super Admin has all three.
+If the server has no email set up (`EMAIL_API_KEY` empty) no code can be sent, so the check-in goes through without one. In production email is configured.
 
 ## Rules
 
-- A mark is `PRESENT`, `LATE`, `ABSENT` or `ON_LEAVE`, with an optional note. One mark per person per day; marking again replaces it.
-- Days are East Africa Time. A day that has not come yet cannot be opened or marked; past days can be corrected.
-- The register lists employees whose status is Active, Probation or On leave and who are not deleted.
-- Marking someone outside your scope is refused whole (`403 ATTENDANCE_OUT_OF_SCOPE`); nothing is saved.
-- Each save writes one `attendance.marked` audit entry with the day and the counts.
+- **Shifts.** Each employee is on `DAY` or `NIGHT` (`employees.shift`, set in the register by someone with `attendance:manage`). Start and end times and the minutes of grace are in `organizations.settings.attendance` (defaults 08:00–17:00, 20:00–05:00, 15 minutes), changed by the Super Admin.
+- **Status.** A check-in after the shift's start plus the grace is `LATE`, otherwise `PRESENT`. A past day with no check-in shows as `ABSENT` and an employee whose employment status is on leave shows as `ON_LEAVE`; neither is stored unless a supervisor sets it.
+- **Working day.** A night shift belongs to the day it started on: a check-in before noon by someone on nights counts for the previous day.
+- **Check-out.** Closes the check-in of the last 24 hours. With no check-out the day shows "No check-out" and has no hours until a supervisor corrects it; hours are never guessed.
+- **Office addresses.** `settings.attendance.officeIps`: single addresses (`41.90.1.2`) or IPv4 ranges (`10.0.0.0/24`). While the list is empty the rule is not applied. Behind a reverse proxy set `TRUST_PROXY` (1 for a single nginx) or every request appears to come from the proxy.
+- **A changed office address.** Each time someone without the permission opens the system from an address that is not an office address, the person and the address are noted for an hour (Redis `attendance:refused:*`). When 3 different people share one such address, every Super Admin of the company is emailed once (at most once per address in 6 hours) with a link to **Attendance → Shifts and office**, where the address shows with **Allow** and **Dismiss**. Allow adds it to the office addresses (`POST /attendance/settings/office-address`, Super Admin, audit `attendance.office_address_allowed`); nothing changes by itself.
+- **Work done.** What the system recorded between check-in and check-out (16 hours after check-in when there is no check-out): calls and numbers reached from `lead_calls`, registrations and deposits from `lead_credits`. Only telemarketing work is in the system; other departments show hours only.
 
 ## Endpoints
 
-| Endpoint | Permission | Returns |
-|---|---|---|
-| `GET /attendance?date=2026-12-07` | `attendance:read` | The day's register: `people` (each with `status`, `note`, `markedAt`, or nulls when not marked), `counts`, `total`, `marked`, `notMarked`, `canMark`. Today when `date` is left out |
-| `PUT /attendance` | `attendance:manage` | Body `{ date, entries: [{ employeeId, status, note? }] }`. Saves and returns the register |
-| `GET /attendance/summary?from=&to=` | `attendance:read` | Per person: days `PRESENT`, `LATE`, `ABSENT`, `ON_LEAVE` and `daysMarked`; plus `totals`. One year at most |
+| Method | Path | Permission | |
+| --- | --- | --- | --- |
+| GET | `/attendance/me` | signed in | The caller's day and next step |
+| POST | `/attendance/me/code` | signed in | `{action: IN\|OUT}` emails the code |
+| POST | `/attendance/me/check` | signed in | `{action, code}` records the time |
+| GET | `/attendance?date=` | `attendance:read` | The register for a day |
+| GET | `/attendance/summary?from=&to=` | `attendance:read` | Days per status, hours, days without a check-out |
+| PUT | `/attendance/correct` | `attendance:manage` | `{employeeId, date, checkIn?, checkOut?, status?, note?}`; clock times in East Africa Time |
+| PUT | `/attendance/shift` | `attendance:manage` | `{employeeId, shift}` |
+| GET | `/attendance/settings` | `attendance:read` | Shift times, grace, office addresses, the caller's address |
+| PUT | `/attendance/settings` | Super Admin | The same, to save |
+
+Errors: `ATTENDANCE_NO_EMPLOYEE`, `ATTENDANCE_NOT_AT_OFFICE`, `ATTENDANCE_ALREADY_CHECKED_IN`, `ATTENDANCE_NOT_CHECKED_IN`, `ATTENDANCE_CODE_INVALID`, `ATTENDANCE_CODE_EXPIRED`, `ATTENDANCE_CODE_TOO_SOON`, `ATTENDANCE_CODE_SEND_FAILED`, `ATTENDANCE_TIMES_INVALID`, `ATTENDANCE_OUT_OF_SCOPE`.
+
+Audit: `attendance.checked_in`, `attendance.checked_out`, `attendance.corrected` (before and after), `attendance.shift_changed`, `attendance.settings_updated`.

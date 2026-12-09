@@ -26,6 +26,8 @@ export default () => {
 
   return {
     port: Number(process.env.API_PORT ?? 3000),
+    /** Reverse proxies in front of the API; 0 when it is reached directly. */
+    trustProxy: Number(process.env.TRUST_PROXY ?? 0) || 0,
     apiPrefix: process.env.API_PREFIX ?? '/api/v1',
     nodeEnv: process.env.NODE_ENV ?? 'development',
     databaseUrl: process.env.DATABASE_URL,
@@ -35,9 +37,7 @@ export default () => {
       clientId: process.env.KAFKA_CLIENT_ID ?? 'cheza-back',
       groupId: process.env.KAFKA_GROUP_ID ?? 'cheza-worker',
       topicPrefix: process.env.KAFKA_TOPIC_PREFIX ?? 'dev',
-      topics: csv(
-        process.env.KAFKA_TOPICS ?? 'auth.events,employee.events',
-      ),
+      topics: csv(process.env.KAFKA_TOPICS ?? 'auth.events,employee.events'),
     },
     jwt: {
       privateKey: jwtPrivateKey,
@@ -68,8 +68,7 @@ export default () => {
       '0000000000000000000000000000000000000000000000000000000000000000',
     mail: {
       apiUrl:
-        process.env.EMAIL_API_URL ??
-        'https://email.numberfever.com/send-email',
+        process.env.EMAIL_API_URL ?? 'https://email.numberfever.com/send-email',
       apiKey: process.env.EMAIL_API_KEY,
       timeoutMs: Number(process.env.EMAIL_API_TIMEOUT_MS ?? 10_000),
       // 'html' sends the designed ChezaScore email; 'text' the plain words.

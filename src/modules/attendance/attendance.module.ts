@@ -1,12 +1,15 @@
 import { Module } from '@nestjs/common';
 import { AuditModule } from '@/modules/audit/audit.module';
+import { MailModule } from '@/modules/mail/mail.module';
+import { AttendanceCodeService } from './attendance-code.service';
 import { AttendanceController } from './attendance.controller';
 import { AttendanceService } from './attendance.service';
+import { OfficeAddressService } from './office-address.service';
 
-/** The daily staff register and its monthly summary. */
+/** Self check-in and check-out, the daily register and its summary. */
 @Module({
-  imports: [AuditModule],
+  imports: [AuditModule, MailModule],
   controllers: [AttendanceController],
-  providers: [AttendanceService],
+  providers: [AttendanceService, AttendanceCodeService, OfficeAddressService],
 })
 export class AttendanceModule {}
