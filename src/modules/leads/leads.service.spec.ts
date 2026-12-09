@@ -1,6 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { LeadsService, TRACKING_WINDOW_DAYS } from './leads.service';
 import { maxImportRows } from './dto/lead.dto';
+import { withCountFrom } from './lead-teams';
 import { AuthUser } from '@/types/auth-user.interface';
 
 const telemarketer: AuthUser = {
@@ -43,6 +44,10 @@ function createService() {
       groupBy: jest.fn().mockResolvedValue([]),
     },
     user: { findMany: jest.fn().mockResolvedValue([]) },
+    leadCall: { groupBy: jest.fn().mockResolvedValue([]) },
+    organization: {
+      findUnique: jest.fn().mockResolvedValue({ settings: null }),
+    },
     // Where each person is placed decides their team.
     employee: { findMany: jest.fn().mockResolvedValue([]) },
     leadDeposit: {
@@ -294,6 +299,52 @@ describe('LeadsService team', () => {
             },
           },
         }),
+      }),
+    );
+  });
+
+  it('counts calls, registrations and deposits only from the reset', async () => {
+    const { service, prisma } = createService();
+    const reset = new Date('2026-12-10T09:00:00.000Z');
+    prisma.organization.findUnique.mockResolvedValue({
+      settings: withCountFrom(null, reset),
+    });
+    prisma.user.findMany.mockResolvedValue([
+      { id: 'tm-1', firstName: 'A', lastName: 'B', email: 'a@b.c' },
+    ]);
+
+    await service.team(lead);
+
+    expect(prisma.leadCall.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ calledAt: { gte: reset } }),
+      }),
+    );
+    const wheres = prisma.lead.groupBy.mock.calls.map(
+      ([args]: [{ where: Record<string, unknown> }]) => args.where,
+    );
+    expect(wheres).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ registeredAt: { gte: reset } }),
+        expect.objectContaining({ depositedAt: { gte: reset } }),
+      ]),
+    );
+    // What a person holds now is not a figure: it is not cut off.
+    expect(wheres[0]).not.toHaveProperty('registeredAt');
+    expect(wheres[0]).not.toHaveProperty('depositedAt');
+  });
+
+  it('counts everything when the figures were never reset', async () => {
+    const { service, prisma } = createService();
+    prisma.user.findMany.mockResolvedValue([
+      { id: 'tm-1', firstName: 'A', lastName: 'B', email: 'a@b.c' },
+    ]);
+
+    await service.team(lead);
+
+    expect(prisma.leadCall.groupBy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ calledAt: { gte: new Date(0) } }),
       }),
     );
   });

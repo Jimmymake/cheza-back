@@ -8,7 +8,7 @@ import { CallOutcome, LeadCategory, Prisma } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
-import { TEAMS, Team, teamsOf } from './lead-teams';
+import { TEAMS, Team, countFromOf, teamsOf } from './lead-teams';
 import {
   AssignLeadsDto,
   DeleteLeadsDto,
@@ -308,6 +308,14 @@ export class LeadsService {
     const members = await this.telemarketers(organizationId);
     const ids = members.map((member) => member.id);
     const base = { organizationId, deletedAt: null };
+    // After the Super Admin reset the figures, calls, registrations and
+    // deposits from before that moment are left out. What each person holds
+    // now (assigned, not called) is not a figure and stays.
+    const organization = await this.prisma.organization.findUnique({
+      where: { id: organizationId },
+      select: { settings: true },
+    });
+    const since = countFromOf(organization?.settings ?? null) ?? new Date(0);
 
     const [assigned, notCalled, calls, registered, deposited] =
       await Promise.all([
@@ -323,15 +331,10 @@ export class LeadsService {
         }),
         this.prisma.leadCall.groupBy({
           by: ['userId'],
-          where: { organizationId, userId: { in: ids } },
-          _count: { _all: true },
-        }),
-        this.prisma.lead.groupBy({
-          by: ['creditedToId'],
           where: {
-            ...base,
-            creditedToId: { in: ids },
-            registeredAt: { not: null },
+            organizationId,
+            userId: { in: ids },
+            calledAt: { gte: since },
           },
           _count: { _all: true },
         }),
@@ -340,7 +343,16 @@ export class LeadsService {
           where: {
             ...base,
             creditedToId: { in: ids },
-            depositedAt: { not: null },
+            registeredAt: { gte: since },
+          },
+          _count: { _all: true },
+        }),
+        this.prisma.lead.groupBy({
+          by: ['creditedToId'],
+          where: {
+            ...base,
+            creditedToId: { in: ids },
+            depositedAt: { gte: since },
           },
           _count: { _all: true },
         }),
@@ -361,6 +373,7 @@ export class LeadsService {
           FROM lead_deposits d JOIN leads l ON l.id = d.lead_id
           WHERE l.organization_id = ${organizationId}::uuid
             AND l.deleted_at IS NULL AND l.credited_to_id IS NOT NULL
+            AND d.occurred_at >= ${since}::timestamp
           GROUP BY 1`
       : [];
     const amountBy = new Map(amounts.map((row) => [row.userId, row.amount]));
