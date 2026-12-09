@@ -139,4 +139,14 @@ Telemarketers has three child departments: **Acquisition**, **Conversion** and *
 - Assigning and hand-outs only give a person numbers of their own team.
 - `PLATFORM_ALL_PLAYERS` (`.env`, default `false`): reserved for sorting every ChezaScore player, not only uploaded numbers. Setting it to `true` does nothing yet beyond being reported by `GET /leads/teams`.
 
-Not built yet: crediting a Conversion first deposit or a Retention come-back deposit on Performance.
+## What counts for whom
+
+Performance and "My results" are built from `lead_credits`, not from the numbers' current state.
+
+- **One player, one number.** A player who came through a sign-up link but was never uploaded gets a number of their own (`ReferralsService.creditLeads`), so link players and called numbers are the same kind of record.
+- **One deposit, one credit.** A credit's `key` is the platform transaction id for a deposit and the number's id for a registration, unique per company (`organization_id, kind, key`). A deposit read twice, or seen through both the link and the number, counts once.
+- **Owner.** `leads.owner_id / owner_team / owner_since` say whose the player is. Acquisition: the person the registration is credited to, from the registration. Conversion and Retention: the person holding the number, from their call (`claimOwners`). A deposit counts for the owner when it happened on or after `owner_since` (`creditDeposits`, plus a catch-up from `lead_deposits` in `writeCredits`).
+- **Acquisition keeps the count until the number moves.** A registered player with no deposit stays in Acquisition for `settings.leadTeams.firstDepositDays` (default 7, 1–90, Super Admin) and then moves to Conversion. Moving to Conversion or Retention, by the system or by hand, clears the owner and sets `left_acquisition`; an Active player keeps their owner until they go quiet.
+- **Links are for Acquisition only.** `GET /referrals/me` returns `allowed`; `POST /referrals/me` answers 403 `REFERRAL_ACQUISITION_ONLY` for the other teams, and their links stop bringing credit.
+- **A team change starts the person again.** `telemarketer_teams` holds each person's team and `since`. On a change their owned players are released, and their own figures only count credits and calls in the new team from `since` on. Company totals keep everything.
+- `GET /leads/performance/me` (`lead:read`): the caller's own figures for `from`–`to`; the screens ask for today, this week (from Monday), this month and this year in East Africa Time. `deposited` is the number of players whose first counted deposit fell in the period; `depositAmount` sums every counted deposit.

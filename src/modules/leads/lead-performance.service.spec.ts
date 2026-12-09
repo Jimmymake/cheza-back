@@ -23,13 +23,16 @@ function createService(results: unknown[][] = [[], [], [], [], [], []]) {
   const queryRaw = jest.fn();
   for (const result of results) queryRaw.mockResolvedValueOnce(result);
   // Deposit amounts, asked for last.
-  queryRaw.mockResolvedValue([{ userId: 'user-a', amount: '1500.50' }]);
+  queryRaw.mockResolvedValue([
+    { userId: 'user-a', own: true, amount: '1500.50' },
+  ]);
   const prisma = {
     $queryRaw: queryRaw,
     user: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(amina),
     },
+    telemarketerTeam: { findMany: jest.fn().mockResolvedValue([]) },
   };
   const leads = { telemarketers: jest.fn().mockResolvedValue([amina]) };
   const service = new LeadPerformanceService(prisma as never, leads as never);
@@ -39,12 +42,20 @@ function createService(results: unknown[][] = [[], [], [], [], [], []]) {
 describe('LeadPerformanceService', () => {
   it('gives every day in the period, with zero on a quiet day', async () => {
     const { service } = createService([
-      [{ day: '2026-12-02', userId: 'user-a', calls: 40, numbers: 35 }],
+      [
+        {
+          day: '2026-12-02',
+          userId: 'user-a',
+          own: true,
+          calls: 40,
+          numbers: 35,
+        },
+      ],
       [{ userId: 'user-a', numbers: 35 }],
       [{ numbers: 35 }],
       [{ userId: 'user-a', outcome: 'INTERESTED', count: 6 }],
-      [{ day: '2026-12-03', userId: 'user-a', count: 2 }],
-      [{ day: '2026-12-03', userId: 'user-a', count: 1 }],
+      [{ day: '2026-12-03', userId: 'user-a', own: true, count: 2 }],
+      [{ day: '2026-12-03', userId: 'user-a', own: true, count: 1 }],
     ]);
 
     const result = await service.team(
@@ -81,7 +92,15 @@ describe('LeadPerformanceService', () => {
 
   it('still lists someone who has left the team but worked in the period', async () => {
     const { service, prisma } = createService([
-      [{ day: '2026-12-02', userId: 'user-gone', calls: 5, numbers: 5 }],
+      [
+        {
+          day: '2026-12-02',
+          userId: 'user-gone',
+          own: true,
+          calls: 5,
+          numbers: 5,
+        },
+      ],
       [{ userId: 'user-gone', numbers: 5 }],
       [{ numbers: 5 }],
       [],
@@ -125,7 +144,15 @@ describe('LeadPerformanceService', () => {
 
   it('reports one person with every outcome, and only inside the company', async () => {
     const { service, prisma } = createService([
-      [{ day: '2026-12-01', userId: 'user-a', calls: 3, numbers: 3 }],
+      [
+        {
+          day: '2026-12-01',
+          userId: 'user-a',
+          own: true,
+          calls: 3,
+          numbers: 3,
+        },
+      ],
       [{ userId: 'user-a', numbers: 3 }],
       [{ numbers: 3 }],
       [{ userId: 'user-a', outcome: 'NO_ANSWER', count: 3 }],

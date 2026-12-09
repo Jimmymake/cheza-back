@@ -120,6 +120,14 @@ export class LeadTeamSettingsDto {
   @Min(1)
   @Max(365)
   quietDays!: number;
+
+  /** Days a new player stays with Acquisition before moving to Conversion. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(90)
+  firstDepositDays?: number;
 }
 
 export const LEAD_CATEGORIES = [

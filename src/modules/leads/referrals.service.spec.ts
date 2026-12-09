@@ -46,6 +46,8 @@ function createService() {
         count: data.length,
       })),
     },
+    // Nobody is placed in a team, so everyone works Acquisition.
+    employee: { findMany: jest.fn().mockResolvedValue([]) },
     $queryRaw: jest.fn().mockResolvedValue([]),
     $transaction: jest.fn(async (run: (client: typeof tx) => unknown) =>
       run(tx),
@@ -341,6 +343,7 @@ describe('referral links', () => {
     expect(await service.mine(telemarketer)).toEqual({
       links: [],
       stats: expect.objectContaining({ signups: 0, deposits: '0.00' }),
+      allowed: true,
     });
   });
 });

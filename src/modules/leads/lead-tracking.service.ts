@@ -172,6 +172,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       // A telemarketer's own sign-up link comes first: whoever registered
       // through it is theirs. Looking numbers up one by one is the fallback
       // for everyone else.
+      await this.prepareTeams();
       await this.referrals.syncSignups();
       const links = await this.creditFromLinks();
       result.registered += links.credited;
@@ -366,6 +367,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     result.deposited += await this.applyDeposits(deposits);
     await this.recordDepositAmounts(deposits);
     await this.recordPlayerDeposits(deposits);
+    await this.teams.creditDeposits(deposits);
     await this.referrals.recordTransactions(movements);
     if (newest) await this.redis.set(CURSOR_KEY, newest.toISOString());
   }
@@ -422,6 +424,7 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
       result.deposited += await this.applyDeposits(deposits);
       await this.recordDepositAmounts(deposits);
       await this.recordPlayerDeposits(deposits);
+      await this.teams.creditDeposits(deposits);
       await this.referrals.recordTransactions(movements);
       if (done) {
         await this.referrals.markHistoryRead(linkIds);
@@ -485,6 +488,16 @@ export class LeadTrackingService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'unknown error';
       this.logger.warn(`Numbers could not be sorted into teams: ${reason}`);
+    }
+  }
+
+  /** Whose each player is must be known before deposits are read. */
+  private async prepareTeams(): Promise<void> {
+    try {
+      await this.teams.prepare();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'unknown error';
+      this.logger.warn(`Teams could not be brought up to date: ${reason}`);
     }
   }
 

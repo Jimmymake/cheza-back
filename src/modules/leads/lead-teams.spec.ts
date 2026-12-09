@@ -1,6 +1,7 @@
 import { ForbiddenException } from '@nestjs/common';
 import {
   categoryFor,
+  firstDepositDaysOf,
   phoneHash,
   quietDaysOf,
   teamFromDepartment,
@@ -52,8 +53,24 @@ describe('telemarketing teams', () => {
     // Saving it leaves the company's other settings alone.
     expect(withQuietDays({ leadSchedule: { enabled: true } }, 21)).toEqual({
       leadSchedule: { enabled: true },
-      leadTeams: { quietDays: 21 },
+      leadTeams: { quietDays: 21, firstDepositDays: 7 },
     });
+  });
+
+  it('leaves a new player with whoever brought them in for the days chosen', () => {
+    const fresh = {
+      registeredAt: daysAgo(3),
+      lastDepositAt: null,
+      withAcquisition: true,
+    };
+    expect(categoryFor(fresh, 14, now)).toBe('ACQUISITION');
+    // The days are over, or nobody brought the player in.
+    expect(categoryFor(fresh, 14, now, 2)).toBe('CONVERSION');
+    expect(categoryFor({ ...fresh, withAcquisition: false }, 14, now)).toBe(
+      'CONVERSION',
+    );
+    expect(firstDepositDaysOf(null)).toBe(7);
+    expect(firstDepositDaysOf({ leadTeams: { firstDepositDays: 3 } })).toBe(3);
   });
 
   it("takes a person's team from the sub-department they are placed in", async () => {
@@ -108,8 +125,20 @@ describe('LeadTeamsService', () => {
         findUniqueOrThrow: jest
           .fn()
           .mockResolvedValue({ settings: { leadTeams: { quietDays: 21 } } }),
+        findMany: jest.fn().mockResolvedValue([{ id: 'org-1' }]),
+      },
+      telemarketerTeam: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({}),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      leadCredit: {
+        createMany: jest.fn(async ({ data }: { data: unknown[] }) => ({
+          count: data.length,
+        })),
       },
       lead: {
+        findMany: jest.fn().mockResolvedValue([]),
         groupBy: jest.fn().mockResolvedValue([]),
         count: jest.fn().mockResolvedValue(7),
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -171,7 +200,7 @@ describe('LeadTeamsService', () => {
     );
     expect(tx.organization.update.mock.calls[0][0].data.settings).toEqual({
       a: 1,
-      leadTeams: { quietDays: 30 },
+      leadTeams: { quietDays: 30, firstDepositDays: 7 },
     });
   });
 
@@ -186,6 +215,11 @@ describe('LeadTeamsService', () => {
       categoryPinned: true,
       assignedToId: null,
       assignedAt: null,
+      // Whoever had the player no longer gains from it.
+      ownerId: null,
+      ownerTeam: null,
+      ownerSince: null,
+      leftAcquisition: true,
     });
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({ action: 'lead.category_moved' }),
@@ -224,5 +258,94 @@ describe('LeadTeamsService', () => {
       data: { assignedToId: null, assignedAt: null },
     });
     expect(result.returned).toBe(50);
+  });
+});
+
+describe('what counts for whom', () => {
+  function createService(leads: unknown[]) {
+    const prisma = {
+      lead: { findMany: jest.fn().mockResolvedValue(leads) },
+      leadCredit: {
+        createMany: jest.fn(async ({ data }: { data: unknown[] }) => ({
+          count: data.length,
+        })),
+      },
+    };
+    const service = new LeadTeamsService(
+      prisma as never,
+      {} as never,
+      {} as never,
+      { get: jest.fn() } as never,
+    );
+    return { service, prisma };
+  }
+  const at = (day: string) => new Date(`${day}T10:00:00Z`);
+
+  it('counts a deposit once, for whoever the player belongs to, from the day they became theirs', async () => {
+    const { service, prisma } = createService([
+      {
+        id: 'lead-1',
+        organizationId: 'org-1',
+        phone: '254700000001',
+        ownerId: 'user-a',
+        ownerTeam: 'ACQUISITION',
+        ownerSince: at('2026-12-05'),
+      },
+    ]);
+
+    await service.creditDeposits([
+      // Before the player was theirs: nobody's.
+      {
+        id: 'tx-0',
+        phone: '254700000001',
+        amount: '50.00',
+        at: at('2026-12-01'),
+      },
+      {
+        id: 'tx-1',
+        phone: '254700000001',
+        amount: '100.00',
+        at: at('2026-12-06'),
+      },
+      // No id from the platform: it cannot be told apart, so it is left out.
+      { phone: '254700000001', amount: '70.00', at: at('2026-12-07') },
+      // Someone else's player.
+      {
+        id: 'tx-9',
+        phone: '254700000009',
+        amount: '10.00',
+        at: at('2026-12-06'),
+      },
+    ]);
+
+    expect(prisma.leadCredit.createMany).toHaveBeenCalledWith({
+      data: [
+        {
+          organizationId: 'org-1',
+          userId: 'user-a',
+          team: 'ACQUISITION',
+          kind: 'DEPOSIT',
+          // The platform's transaction id: the same deposit never counts twice.
+          key: 'tx-1',
+          leadId: 'lead-1',
+          amount: '100.00',
+          occurredAt: at('2026-12-06'),
+        },
+      ],
+      skipDuplicates: true,
+    });
+  });
+
+  it("counts nothing for a player who is nobody's", async () => {
+    const { service, prisma } = createService([]);
+    await service.creditDeposits([
+      {
+        id: 'tx-1',
+        phone: '254700000001',
+        amount: '100.00',
+        at: at('2026-12-06'),
+      },
+    ]);
+    expect(prisma.leadCredit.createMany).not.toHaveBeenCalled();
   });
 });

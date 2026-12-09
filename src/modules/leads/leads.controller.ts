@@ -94,6 +94,16 @@ export class LeadsController {
     return this.performance.team(query, user);
   }
 
+  /** The caller's own calls, registrations and deposits over a period. */
+  @Get('performance/me')
+  @RequirePermissions('lead:read')
+  myPerformance(
+    @Query() query: PerformanceQueryDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.performance.mine(query, user);
+  }
+
   /** One person's calls, registrations and deposits over a period. */
   @Get('performance/:userId')
   @RequirePermissions('telemarketing:report:read')

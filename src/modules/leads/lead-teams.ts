@@ -11,6 +11,11 @@ export type Team = (typeof TEAMS)[number];
 
 /** Days without a deposit before a player counts as gone quiet, until the admin sets it. */
 export const DEFAULT_QUIET_DAYS = 14;
+/**
+ * Days a newly registered player stays with Acquisition waiting for a first
+ * deposit before the number moves on to Conversion, until the admin sets it.
+ */
+export const DEFAULT_FIRST_DEPOSIT_DAYS = 7;
 const SETTINGS_KEY = 'leadTeams';
 
 export function isTeam(value: unknown): value is Team {
@@ -29,15 +34,28 @@ export function teamFromDepartment(name?: string | null): Team {
 
 /** Where a number stands, from what ChezaScore shows about its owner. */
 export function categoryFor(
-  facts: { registeredAt: Date | null; lastDepositAt: Date | null },
+  facts: {
+    registeredAt: Date | null;
+    lastDepositAt: Date | null;
+    /** A telemarketer brought the player in, and the number has not moved on yet. */
+    withAcquisition?: boolean;
+  },
   quietDays: number,
   now: Date,
+  firstDepositDays = DEFAULT_FIRST_DEPOSIT_DAYS,
 ): LeadCategory {
+  const day = 24 * 60 * 60 * 1000;
   if (facts.lastDepositAt) {
-    const quietSince = now.getTime() - quietDays * 24 * 60 * 60 * 1000;
+    const quietSince = now.getTime() - quietDays * day;
     return facts.lastDepositAt.getTime() < quietSince ? 'RETENTION' : 'ACTIVE';
   }
-  return facts.registeredAt ? 'CONVERSION' : 'ACQUISITION';
+  if (!facts.registeredAt) return 'ACQUISITION';
+  // Whoever brought the player in keeps the number a while, so a first
+  // deposit soon after still counts for them.
+  const waiting =
+    facts.withAcquisition === true &&
+    facts.registeredAt.getTime() >= now.getTime() - firstDepositDays * day;
+  return waiting ? 'ACQUISITION' : 'CONVERSION';
 }
 
 /** The admin's choice of quiet days, kept in the company's settings. */
@@ -52,9 +70,22 @@ export function quietDaysOf(settings: Prisma.JsonValue | null): number {
     : DEFAULT_QUIET_DAYS;
 }
 
-export function withQuietDays(
+/** The admin's choice of days a new player stays with Acquisition. */
+export function firstDepositDaysOf(settings: Prisma.JsonValue | null): number {
+  const stored =
+    settings && typeof settings === 'object' && !Array.isArray(settings)
+      ? (settings[SETTINGS_KEY] as { firstDepositDays?: unknown } | undefined)
+      : undefined;
+  const days = Number(stored?.firstDepositDays);
+  return Number.isInteger(days) && days >= 1 && days <= 90
+    ? days
+    : DEFAULT_FIRST_DEPOSIT_DAYS;
+}
+
+/** Saves the days given and keeps the ones left out as they were. */
+export function withTeamSettings(
   settings: Prisma.JsonValue | null,
-  quietDays: number,
+  days: { quietDays?: number; firstDepositDays?: number },
 ): Prisma.InputJsonValue {
   const current =
     settings && typeof settings === 'object' && !Array.isArray(settings)
@@ -62,8 +93,18 @@ export function withQuietDays(
       : {};
   return {
     ...current,
-    [SETTINGS_KEY]: { quietDays },
+    [SETTINGS_KEY]: {
+      quietDays: days.quietDays ?? quietDaysOf(settings),
+      firstDepositDays: days.firstDepositDays ?? firstDepositDaysOf(settings),
+    },
   } as unknown as Prisma.InputJsonValue;
+}
+
+export function withQuietDays(
+  settings: Prisma.JsonValue | null,
+  quietDays: number,
+): Prisma.InputJsonValue {
+  return withTeamSettings(settings, { quietDays });
 }
 
 /** How a player is kept in `player_deposits`: never the number itself. */

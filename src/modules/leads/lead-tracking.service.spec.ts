@@ -85,6 +85,8 @@ function createService(options: {
   };
   const teams = {
     sync: jest.fn().mockResolvedValue({ moved: 0, returned: 0 }),
+    prepare: jest.fn().mockResolvedValue(undefined),
+    creditDeposits: jest.fn().mockResolvedValue(0),
   };
   const service = new LeadTrackingService(
     prisma as never,

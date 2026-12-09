@@ -298,18 +298,18 @@ model Department {
 /// A one-time link that lets an invited user create their password.
 /// Only the hash of the token is stored; the token itself is in the email.
 model UserInvitation {
-  id             String       @id @default(uuid()) @db.Uuid
-  organizationId String       @map("organization_id") @db.Uuid
-  userId         String       @map("user_id") @db.Uuid
-  tokenHash      String       @unique @map("token_hash")
-  expiresAt      DateTime     @map("expires_at")
-  acceptedAt     DateTime?    @map("accepted_at")
-  invitedById    String       @map("invited_by") @db.Uuid
+  id             String            @id @default(uuid()) @db.Uuid
+  organizationId String            @map("organization_id") @db.Uuid
+  userId         String            @map("user_id") @db.Uuid
+  tokenHash      String            @unique @map("token_hash")
+  expiresAt      DateTime          @map("expires_at")
+  acceptedAt     DateTime?         @map("accepted_at")
+  invitedById    String            @map("invited_by") @db.Uuid
   /// INVITE creates the first password; PASSWORD_RESET replaces a forgotten one.
   purpose        InvitationPurpose @default(INVITE)
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  createdAt      DateTime     @default(now()) @map("created_at")
+  organization   Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime          @default(now()) @map("created_at")
 
   @@index([userId])
   @@map("user_invitations")
@@ -568,6 +568,15 @@ model Lead {
   categoryPinned    Boolean          @default(false) @map("category_pinned")
   /// The player's most recent successful deposit, whoever it counts for.
   lastDepositAt     DateTime?        @map("last_deposit_at")
+  /// Whose player this is right now: deposits made from `ownerSince` on
+  /// count for them, in the team named. Empty once the number moves on to
+  /// Conversion or Retention, until someone there rings it.
+  ownerId           String?          @map("owner_id") @db.Uuid
+  ownerTeam         LeadCategory?    @map("owner_team")
+  ownerSince        DateTime?        @map("owner_since")
+  /// Set once the number has moved on to Conversion or Retention: whoever
+  /// brought the player in no longer gains from it.
+  leftAcquisition   Boolean          @default(false) @map("left_acquisition")
   createdById       String           @map("created_by") @db.Uuid
   organization      Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   assignedTo        User?            @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
@@ -575,6 +584,7 @@ model Lead {
   calls             LeadCall[]
   assignments       LeadAssignment[]
   deposits          LeadDeposit[]
+  credits           LeadCredit[]
   createdAt         DateTime         @default(now()) @map("created_at")
   updatedAt         DateTime         @updatedAt @map("updated_at")
   deletedAt         DateTime?        @map("deleted_at")
@@ -583,7 +593,52 @@ model Lead {
   @@index([organizationId, assignedToId])
   @@index([organizationId, trackingUntil])
   @@index([organizationId, category, assignedToId])
+  @@index([organizationId, ownerId])
   @@map("leads")
+}
+
+enum LeadCreditKind {
+  REGISTRATION
+  DEPOSIT
+}
+
+// What counts for a telemarketer: a registration they brought in, or a
+// deposit by a player who was theirs at the time. `key` is the platform's
+// transaction id for a deposit and the number's id for a registration, so
+// the same deposit or registration can never count twice in a company,
+// whether it was found through a sign-up link or through a called number.
+model LeadCredit {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @map("organization_id") @db.Uuid
+  userId         String         @map("user_id") @db.Uuid
+  /// The team the person worked in when it counted.
+  team           LeadCategory
+  kind           LeadCreditKind
+  key            String
+  leadId         String         @map("lead_id") @db.Uuid
+  amount         Decimal?       @db.Decimal(14, 2)
+  occurredAt     DateTime       @map("occurred_at")
+  lead           Lead           @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  createdAt      DateTime       @default(now()) @map("created_at")
+
+  @@unique([organizationId, kind, key])
+  @@index([organizationId, userId, occurredAt])
+  @@index([leadId])
+  @@map("lead_credits")
+}
+
+// The team each telemarketer works in, and since when. A person who changes
+// team starts again from nothing: only what happened from `since` on, in the
+// team they are in now, shows as theirs.
+model TelemarketerTeam {
+  organizationId String       @map("organization_id") @db.Uuid
+  userId         String       @map("user_id") @db.Uuid
+  team           LeadCategory
+  since          DateTime
+  updatedAt      DateTime     @updatedAt @map("updated_at")
+
+  @@id([organizationId, userId])
+  @@map("telemarketer_teams")
 }
 
 // Where a number stands, and so which team calls it:

@@ -11,6 +11,7 @@ import { AuditService } from '@/modules/audit/audit.service';
 import { PlatformService } from '@/modules/platform/platform.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
+import { teamsOf } from './lead-teams';
 import {
   PlatformMovement,
   readCodeOwner,
@@ -115,7 +116,19 @@ export class ReferralsService {
       ...this.present(link),
       stats: stats.get(link.id) ?? NOTHING,
     }));
-    return { links: rows, stats: sum(rows.map((row) => row.stats)) };
+    return {
+      links: rows,
+      stats: sum(rows.map((row) => row.stats)),
+      /** Sign-up links are for Acquisition; the other teams work numbers only. */
+      allowed: await this.inAcquisition(user),
+    };
+  }
+
+  private async inAcquisition(user: AuthUser): Promise<boolean> {
+    const teams = await teamsOf(this.prisma, user.organizationId, [
+      user.userId,
+    ]);
+    return (teams.get(user.userId) ?? 'ACQUISITION') === 'ACQUISITION';
   }
 
   /**
@@ -123,6 +136,13 @@ export class ReferralsService {
    * ChezaScore. The links already saved stay as they are.
    */
   async addMine(input: string, user: AuthUser) {
+    if (!(await this.inAcquisition(user))) {
+      throw new ForbiddenException({
+        code: 'REFERRAL_ACQUISITION_ONLY',
+        message:
+          'Sign-up links are for the Acquisition team. Your results come from the numbers given to you.',
+      });
+    }
     const typed = parseReferralCode(input);
     if (!typed) {
       throw new BadRequestException({
@@ -354,6 +374,30 @@ export class ReferralsService {
    * earliest of their sign-ups, so deposits can be read back that far.
    */
   async creditLeads(): Promise<{ credited: number; since: Date | null }> {
+    // A player who came through a link but whose number nobody uploaded gets
+    // a number of their own, so they are counted and followed like the rest:
+    // one player, one number, whichever way they were found.
+    const added = await this.prisma.$queryRaw<{ registered_at: Date }[]>`
+      INSERT INTO leads
+        (id, organization_id, phone, created_by, registered_at,
+         already_registered, credited_to_id, via_referral, tracking_until,
+         platform_checked_at, updated_at)
+      SELECT gen_random_uuid(), k.organization_id, s.phone, k.user_id,
+             s.registered_at, false, k.user_id, true,
+             s.registered_at + (${TRACKING_WINDOW_DAYS} * interval '1 day'),
+             now(), now()
+      FROM referral_signups s
+      JOIN referral_links k ON k.id = s.link_id
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = k.organization_id AND t.user_id = k.user_id
+      WHERE s.phone IS NOT NULL
+        AND (t.user_id IS NULL
+             OR (t.team = 'ACQUISITION' AND s.registered_at >= t.since))
+      ON CONFLICT (organization_id, phone) DO NOTHING
+      RETURNING registered_at`;
+
+    // Only a link of someone working Acquisition counts, and only sign-ups
+    // since they joined that team.
     const rows = await this.prisma.$queryRaw<{ registered_at: Date }[]>`
       UPDATE leads l
       SET registered_at = s.registered_at,
@@ -368,15 +412,21 @@ export class ReferralsService {
           updated_at = now()
       FROM referral_signups s
       JOIN referral_links k ON k.id = s.link_id
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = k.organization_id AND t.user_id = k.user_id
       WHERE l.organization_id = k.organization_id
+        AND (t.user_id IS NULL
+             OR (t.team = 'ACQUISITION' AND s.registered_at >= t.since))
         AND l.phone = s.phone
         AND l.deleted_at IS NULL
         AND l.via_referral = false
         AND (l.credited_to_id IS NULL OR l.credited_to_id = k.user_id)
       RETURNING l.registered_at`;
-    const times = rows.map((row) => new Date(row.registered_at).getTime());
+    const times = [...(added ?? []), ...rows].map((row) =>
+      new Date(row.registered_at).getTime(),
+    );
     return {
-      credited: rows.length,
+      credited: (added?.length ?? 0) + rows.length,
       since: times.length > 0 ? new Date(Math.min(...times)) : null,
     };
   }

@@ -6,13 +6,16 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import { LeadTeamSettingsDto, MoveLeadsDto } from './dto/lead.dto';
 import {
+  DEFAULT_FIRST_DEPOSIT_DAYS,
   DEFAULT_QUIET_DAYS,
   TEAMS,
   Team,
+  firstDepositDaysOf,
   quietDaysOf,
   teamsOf,
-  withQuietDays,
+  withTeamSettings,
 } from './lead-teams';
+import { PlatformDeposit } from './platform-records';
 import { LeadsService } from './leads.service';
 
 /**
@@ -68,6 +71,8 @@ export class LeadTeamsService {
 
     return {
       quietDays: quietDaysOf(organization.settings),
+      /** Days a new player stays with Acquisition before Conversion. */
+      firstDepositDays: firstDepositDaysOf(organization.settings),
       /** PLATFORM_ALL_PLAYERS: false means only uploaded numbers are sorted. */
       allPlayers: this.allPlayers,
       /** Uploaded numbers ChezaScore has not been asked about yet. */
@@ -99,7 +104,12 @@ export class LeadTeamsService {
       });
       await tx.organization.update({
         where: { id: organizationId },
-        data: { settings: withQuietDays(organization.settings, dto.quietDays) },
+        data: {
+          settings: withTeamSettings(organization.settings, {
+            quietDays: dto.quietDays,
+            firstDepositDays: dto.firstDepositDays,
+          }),
+        },
       });
       await this.audit.log(
         {
@@ -110,7 +120,12 @@ export class LeadTeamsService {
           targetType: 'organization',
           targetId: organizationId,
           correlationId: user.requestId,
-          metadata: { quietDays: dto.quietDays },
+          metadata: {
+            quietDays: dto.quietDays,
+            ...(dto.firstDepositDays
+              ? { firstDepositDays: dto.firstDepositDays }
+              : {}),
+          },
         },
         tx,
       );
@@ -136,6 +151,12 @@ export class LeadTeamsService {
           categoryPinned: !auto,
           assignedToId: null,
           assignedAt: null,
+          // Placed in another team by hand, the player is no longer counted
+          // for whoever had it.
+          ...(auto ? {} : { ownerId: null, ownerTeam: null, ownerSince: null }),
+          ...(dto.category === 'CONVERSION' || dto.category === 'RETENTION'
+            ? { leftAcquisition: true }
+            : {}),
         },
       });
       await this.audit.log(
@@ -162,6 +183,9 @@ export class LeadTeamsService {
    * and how many left someone's list because they belong to another team.
    */
   async sync(now = new Date()): Promise<{ moved: number; returned: number }> {
+    await this.prepare(now);
+    await this.writeCredits();
+
     // 1. The latest deposit of each number's owner, from the players' record.
     await this.prisma.$executeRaw`
       UPDATE leads l
@@ -178,6 +202,10 @@ export class LeadTeamsService {
       SET category = c.next,
           assigned_to_id = NULL,
           assigned_at = NULL,
+          owner_id = CASE WHEN c.next IN ('CONVERSION', 'RETENTION') THEN NULL ELSE l.owner_id END,
+          owner_team = CASE WHEN c.next IN ('CONVERSION', 'RETENTION') THEN NULL ELSE l.owner_team END,
+          owner_since = CASE WHEN c.next IN ('CONVERSION', 'RETENTION') THEN NULL ELSE l.owner_since END,
+          left_acquisition = l.left_acquisition OR c.next IN ('CONVERSION', 'RETENTION'),
           updated_at = now()
       FROM (
         SELECT l2.id,
@@ -187,8 +215,16 @@ export class LeadTeamsService {
                          COALESCE((o.settings -> 'leadTeams' ->> 'quietDays')::int, ${DEFAULT_QUIET_DAYS}::int))
                     THEN 'RETENTION'
                   WHEN l2.last_deposit_at IS NOT NULL THEN 'ACTIVE'
-                  WHEN l2.registered_at IS NOT NULL THEN 'CONVERSION'
-                  ELSE 'ACQUISITION'
+                  WHEN l2.registered_at IS NULL THEN 'ACQUISITION'
+                  -- Whoever brought the player in keeps the number for the
+                  -- admin's days, so a first deposit still counts for them.
+                  WHEN l2.credited_to_id IS NOT NULL
+                       AND l2.already_registered = false
+                       AND l2.left_acquisition = false
+                       AND l2.registered_at >= ${now}::timestamp - make_interval(days =>
+                         COALESCE((o.settings -> 'leadTeams' ->> 'firstDepositDays')::int, ${DEFAULT_FIRST_DEPOSIT_DAYS}::int))
+                    THEN 'ACQUISITION'
+                  ELSE 'CONVERSION'
                 END)::"LeadCategory" AS next
         FROM leads l2
         JOIN organizations o ON o.id = l2.organization_id
@@ -230,6 +266,187 @@ export class LeadTeamsService {
       );
     }
     return { moved, returned };
+  }
+
+  /**
+   * Before deposits are read: who works in which team, and whose each player
+   * is. Run at the start of a check so a deposit just after a call counts.
+   */
+  async prepare(now = new Date()): Promise<void> {
+    await this.refreshTeams(now);
+    await this.claimOwners();
+  }
+
+  /**
+   * Counts these deposits for whoever the player belongs to. The platform's
+   * transaction id is the key, so a deposit read twice, or seen both through
+   * a sign-up link and through a called number, counts once.
+   */
+  async creditDeposits(deposits: PlatformDeposit[]): Promise<number> {
+    const priced = deposits.filter((deposit) => deposit.id && deposit.amount);
+    if (!priced.length) return 0;
+    const leads =
+      (await this.prisma.lead.findMany({
+        where: {
+          phone: { in: [...new Set(priced.map((deposit) => deposit.phone))] },
+          deletedAt: null,
+          ownerId: { not: null },
+        },
+        select: {
+          id: true,
+          organizationId: true,
+          phone: true,
+          ownerId: true,
+          ownerTeam: true,
+          ownerSince: true,
+        },
+      })) ?? [];
+    const data = leads.flatMap((lead) =>
+      priced
+        .filter(
+          (deposit) =>
+            deposit.phone === lead.phone &&
+            lead.ownerSince !== null &&
+            deposit.at >= lead.ownerSince,
+        )
+        .map((deposit) => ({
+          organizationId: lead.organizationId,
+          userId: lead.ownerId as string,
+          team: lead.ownerTeam as LeadCategory,
+          kind: 'DEPOSIT' as const,
+          key: deposit.id as string,
+          leadId: lead.id,
+          amount: deposit.amount as string,
+          occurredAt: deposit.at,
+        })),
+    );
+    if (!data.length) return 0;
+    const created = await this.prisma.leadCredit.createMany({
+      data,
+      skipDuplicates: true,
+    });
+    return created.count;
+  }
+
+  /**
+   * Keeps the record of each telemarketer's team. Someone whose team changed
+   * starts again: the date is noted, and players that counted for them in
+   * the old team stop counting for them.
+   */
+  private async refreshTeams(now: Date): Promise<void> {
+    const organizations = await this.prisma.organization.findMany({
+      select: { id: true },
+    });
+    for (const { id: organizationId } of organizations) {
+      const members = await this.leads.telemarketers(organizationId);
+      if (!members.length) continue;
+      const known = new Map(
+        (
+          await this.prisma.telemarketerTeam.findMany({
+            where: { organizationId },
+          })
+        ).map((row) => [row.userId, row]),
+      );
+      for (const member of members) {
+        const before = known.get(member.id);
+        if (!before) {
+          // First seen: everything they did so far stays theirs.
+          await this.prisma.telemarketerTeam.create({
+            data: {
+              organizationId,
+              userId: member.id,
+              team: member.team,
+              since: new Date(0),
+            },
+          });
+        } else if (before.team !== member.team) {
+          await this.prisma.telemarketerTeam.update({
+            where: {
+              organizationId_userId: { organizationId, userId: member.id },
+            },
+            data: { team: member.team, since: now },
+          });
+          await this.prisma.lead.updateMany({
+            where: { organizationId, ownerId: member.id },
+            data: { ownerId: null, ownerTeam: null, ownerSince: null },
+          });
+          this.logger.log(
+            `A telemarketer moved from ${before.team} to ${member.team} and starts again`,
+          );
+        }
+      }
+    }
+  }
+
+  /** Decides whose each player is, where nobody has them yet. */
+  private async claimOwners(): Promise<void> {
+    // Acquisition: the person the registration counts for, from the day the
+    // player registered, for as long as the number has not moved on.
+    await this.prisma.$executeRaw`
+      UPDATE leads l
+      SET owner_id = l.credited_to_id,
+          owner_team = 'ACQUISITION',
+          owner_since = l.registered_at
+      FROM leads x
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = x.organization_id AND t.user_id = x.credited_to_id
+      WHERE x.id = l.id
+        AND l.deleted_at IS NULL
+        AND l.owner_id IS NULL
+        AND l.credited_to_id IS NOT NULL
+        AND l.already_registered = false
+        AND l.registered_at IS NOT NULL
+        AND l.left_acquisition = false
+        AND l.category IN ('ACQUISITION', 'ACTIVE')
+        AND (t.user_id IS NULL
+             OR (t.team = 'ACQUISITION' AND l.registered_at >= t.since))`;
+
+    // Conversion and Retention: the person holding the number, from the
+    // moment they rang it.
+    await this.prisma.$executeRaw`
+      UPDATE leads
+      SET owner_id = last_called_by_id,
+          owner_team = category,
+          owner_since = last_called_at
+      WHERE deleted_at IS NULL
+        AND owner_id IS NULL
+        AND category IN ('CONVERSION', 'RETENTION')
+        AND assigned_to_id IS NOT NULL
+        AND last_called_by_id = assigned_to_id
+        AND last_called_at >= assigned_at`;
+  }
+
+  /** Writes what counts for whom. Safe to repeat: nothing is counted twice. */
+  private async writeCredits(): Promise<void> {
+    // A registration counts once, for the Acquisition person who brought it.
+    await this.prisma.$executeRaw`
+      INSERT INTO lead_credits
+        (id, organization_id, user_id, team, kind, key, lead_id, occurred_at)
+      SELECT gen_random_uuid(), l.organization_id, l.credited_to_id,
+             'ACQUISITION', 'REGISTRATION', l.id::text, l.id, l.registered_at
+      FROM leads l
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = l.organization_id AND t.user_id = l.credited_to_id
+      WHERE l.deleted_at IS NULL
+        AND l.credited_to_id IS NOT NULL
+        AND l.already_registered = false
+        AND l.registered_at IS NOT NULL
+        AND (t.user_id IS NULL
+             OR (t.team = 'ACQUISITION' AND l.registered_at >= t.since))
+      ON CONFLICT (organization_id, kind, key) DO NOTHING`;
+
+    // Deposits kept with a number, for whoever the player belongs to.
+    await this.prisma.$executeRaw`
+      INSERT INTO lead_credits
+        (id, organization_id, user_id, team, kind, key, lead_id, amount, occurred_at)
+      SELECT gen_random_uuid(), l.organization_id, l.owner_id, l.owner_team,
+             'DEPOSIT', d.platform_transaction_id, l.id, d.amount, d.occurred_at
+      FROM lead_deposits d
+      JOIN leads l ON l.id = d.lead_id
+      WHERE l.deleted_at IS NULL
+        AND l.owner_id IS NOT NULL
+        AND d.occurred_at >= l.owner_since
+      ON CONFLICT (organization_id, kind, key) DO NOTHING`;
   }
 }
 

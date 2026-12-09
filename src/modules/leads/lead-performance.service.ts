@@ -28,6 +28,8 @@ interface Range {
 interface DayCalls {
   day: string;
   userId: string;
+  /** Since the person joined the team they are in now. */
+  own: boolean;
   calls: number;
   numbers: number;
 }
@@ -42,11 +44,13 @@ interface OutcomeCount {
 }
 interface PersonAmount {
   userId: string;
+  own: boolean;
   amount: string;
 }
 interface DayCredit {
   day: string;
   userId: string;
+  own: boolean;
   count: number;
 }
 
@@ -161,8 +165,15 @@ export class LeadPerformanceService {
         0,
       );
 
+    // A person's row holds their own record: since they joined their team.
+    const own = {
+      calls: rows.calls.filter((row) => row.own),
+      registered: rows.registered.filter((row) => row.own),
+      deposited: rows.deposited.filter((row) => row.own),
+      amounts: rows.amounts.filter((row) => row.own),
+    };
     const people = [...members, ...former].map((person) => {
-      const calls = rows.calls.filter((row) => row.userId === person.id);
+      const calls = own.calls.filter((row) => row.userId === person.id);
       return {
         ...person,
         calls: calls.reduce((total, row) => total + row.calls, 0),
@@ -174,10 +185,10 @@ export class LeadPerformanceService {
           person.id,
           (row) => row.count,
         ),
-        registered: sum(rows.registered, person.id, (row) => row.count),
-        deposited: sum(rows.deposited, person.id, (row) => row.count),
+        registered: sum(own.registered, person.id, (row) => row.count),
+        deposited: sum(own.deposited, person.id, (row) => row.count),
         depositAmount: money(
-          rows.amounts.filter((row) => row.userId === person.id),
+          own.amounts.filter((row) => row.userId === person.id),
         ),
       };
     });
@@ -195,6 +206,11 @@ export class LeadPerformanceService {
       weeks: tallyWeeks(days),
       people,
     };
+  }
+
+  /** The caller's own work over the period. */
+  mine(query: PerformanceQueryDto, user: AuthUser) {
+    return this.person(user.userId, query, user);
   }
 
   /** One person's work over the period. */
@@ -223,8 +239,15 @@ export class LeadPerformanceService {
       ]),
     ) as Record<CallOutcome, number>;
 
+    const [placed] = await this.prisma.telemarketerTeam.findMany({
+      where: { organizationId, userId },
+      select: { team: true, since: true },
+    });
     return {
       person,
+      /** Their team, and since when their record counts (null: from the start). */
+      team: placed?.team ?? null,
+      since: placed && placed.since.getTime() > 0 ? placed.since : null,
       from: range.from,
       to: range.to,
       timeZone: REPORT_TIME_ZONE,
@@ -317,55 +340,75 @@ export class LeadPerformanceService {
       Prisma.sql`to_char((${Prisma.raw(column)} AT TIME ZONE 'UTC') AT TIME ZONE ${REPORT_TIME_ZONE}, 'YYYY-MM-DD')`;
     const within = (column: string) =>
       Prisma.sql`${Prisma.raw(column)} >= ${range.start}::timestamp AND ${Prisma.raw(column)} < ${range.end}::timestamp`;
-    const caller = userId
-      ? Prisma.sql`AND user_id = ${userId}::uuid`
-      : Prisma.empty;
-    const credited = userId
-      ? Prisma.sql`AND credited_to_id = ${userId}::uuid`
-      : Prisma.sql`AND credited_to_id IS NOT NULL`;
-    const callsWhere = Prisma.sql`organization_id = ${organizationId}::uuid AND ${within('called_at')} ${caller}`;
 
-    const [calls, numbers, reached, outcomes, registered, deposited, amounts] =
-      await Promise.all([
-        this.prisma.$queryRaw<DayCalls[]>`
-          SELECT ${localDay('called_at')} AS day, user_id AS "userId",
-                 count(*)::int AS calls, count(DISTINCT lead_id)::int AS numbers
-          FROM lead_calls WHERE ${callsWhere} GROUP BY 1, 2`,
-        this.prisma.$queryRaw<PersonNumbers[]>`
-          SELECT user_id AS "userId", count(DISTINCT lead_id)::int AS numbers
-          FROM lead_calls WHERE ${callsWhere} GROUP BY 1`,
-        this.prisma.$queryRaw<{ numbers: number }[]>`
-          SELECT count(DISTINCT lead_id)::int AS numbers
-          FROM lead_calls WHERE ${callsWhere}`,
-        this.prisma.$queryRaw<OutcomeCount[]>`
-          SELECT user_id AS "userId", outcome, count(*)::int AS count
-          FROM lead_calls WHERE ${callsWhere} GROUP BY 1, 2`,
-        // A player from before the call is nobody's registration.
-        this.prisma.$queryRaw<DayCredit[]>`
-          SELECT ${localDay('registered_at')} AS day, credited_to_id AS "userId",
-                 count(*)::int AS count
-          FROM leads
-          WHERE organization_id = ${organizationId}::uuid AND deleted_at IS NULL
-            AND already_registered = false AND ${within('registered_at')} ${credited}
-          GROUP BY 1, 2`,
-        this.prisma.$queryRaw<DayCredit[]>`
-          SELECT ${localDay('deposited_at')} AS day, credited_to_id AS "userId",
-                 count(*)::int AS count
-          FROM leads
-          WHERE organization_id = ${organizationId}::uuid AND deleted_at IS NULL
-            AND ${within('deposited_at')} ${credited}
-          GROUP BY 1, 2`,
-        // Money paid in during the period by players counted for someone.
-        this.prisma.$queryRaw<PersonAmount[]>`
-          SELECT l.credited_to_id AS "userId", sum(d.amount)::text AS amount
-          FROM lead_deposits d JOIN leads l ON l.id = d.lead_id
-          WHERE l.organization_id = ${organizationId}::uuid AND l.deleted_at IS NULL
-            AND ${within('d.occurred_at')}
-            ${userId ? Prisma.sql`AND l.credited_to_id = ${userId}::uuid` : Prisma.sql`AND l.credited_to_id IS NOT NULL`}
-          GROUP BY 1`,
-      ]);
+    // "Own" is what counts as a person's own record: since they joined the
+    // team they are in now. Someone who changed team starts again; what
+    // they did before still shows in the company's totals.
+    const ownCall = Prisma.sql`(t.user_id IS NULL OR k.called_at >= t.since)`;
+    const ownCredit = Prisma.sql`(t.user_id IS NULL OR (c.team = t.team AND c.occurred_at >= t.since))`;
+    const calls = Prisma.sql`
+      FROM lead_calls k
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = k.organization_id AND t.user_id = k.user_id
+      WHERE k.organization_id = ${organizationId}::uuid AND ${within('k.called_at')}
+        ${userId ? Prisma.sql`AND k.user_id = ${userId}::uuid AND ${ownCall}` : Prisma.empty}`;
+    const credits = (kind: 'REGISTRATION' | 'DEPOSIT') => Prisma.sql`
+      FROM lead_credits c
+      JOIN leads l ON l.id = c.lead_id AND l.deleted_at IS NULL
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = c.organization_id AND t.user_id = c.user_id
+      WHERE c.organization_id = ${organizationId}::uuid
+        AND c.kind = ${kind}::"LeadCreditKind" AND ${within('c.occurred_at')}
+        ${userId ? Prisma.sql`AND c.user_id = ${userId}::uuid AND ${ownCredit}` : Prisma.empty}`;
+
+    const [
+      callRows,
+      numbers,
+      reached,
+      outcomes,
+      registered,
+      deposited,
+      amounts,
+    ] = await Promise.all([
+      this.prisma.$queryRaw<DayCalls[]>`
+          SELECT ${localDay('k.called_at')} AS day, k.user_id AS "userId",
+                 ${ownCall} AS own,
+                 count(*)::int AS calls, count(DISTINCT k.lead_id)::int AS numbers
+          ${calls} GROUP BY 1, 2, 3`,
+      this.prisma.$queryRaw<PersonNumbers[]>`
+          SELECT k.user_id AS "userId", count(DISTINCT k.lead_id)::int AS numbers
+          ${calls} AND ${ownCall} GROUP BY 1`,
+      this.prisma.$queryRaw<{ numbers: number }[]>`
+          SELECT count(DISTINCT k.lead_id)::int AS numbers ${calls}`,
+      this.prisma.$queryRaw<OutcomeCount[]>`
+          SELECT k.user_id AS "userId", k.outcome, count(*)::int AS count
+          ${calls} AND ${ownCall} GROUP BY 1, 2`,
+      // Registrations brought in, each counted once.
+      this.prisma.$queryRaw<DayCredit[]>`
+          SELECT ${localDay('c.occurred_at')} AS day, c.user_id AS "userId",
+                 ${ownCredit} AS own, count(*)::int AS count
+          ${credits('REGISTRATION')} GROUP BY 1, 2, 3`,
+      // Players who paid in: the day of the first deposit that counted for
+      // the person, so a player who deposits on many days counts once.
+      this.prisma.$queryRaw<DayCredit[]>`
+          SELECT ${localDay('c.occurred_at')} AS day, c.user_id AS "userId",
+                 ${ownCredit} AS own, count(*)::int AS count
+          ${credits('DEPOSIT')}
+            AND NOT EXISTS (
+              SELECT 1 FROM lead_credits e
+              WHERE e.lead_id = c.lead_id AND e.kind = 'DEPOSIT'
+                AND e.user_id = c.user_id AND e.team = c.team
+                AND (e.occurred_at < c.occurred_at
+                     OR (e.occurred_at = c.occurred_at AND e.key < c.key)))
+          GROUP BY 1, 2, 3`,
+      // Money paid in during the period; every deposit has one owner.
+      this.prisma.$queryRaw<PersonAmount[]>`
+          SELECT c.user_id AS "userId", ${ownCredit} AS own,
+                 sum(c.amount)::text AS amount
+          ${credits('DEPOSIT')} GROUP BY 1, 2`,
+    ]);
     return {
-      calls,
+      calls: callRows,
       numbers,
       reached: reached[0]?.numbers ?? 0,
       outcomes,
