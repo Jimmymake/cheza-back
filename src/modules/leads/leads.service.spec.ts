@@ -1,7 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
 import { LeadsService, TRACKING_WINDOW_DAYS } from './leads.service';
 import { maxImportRows } from './dto/lead.dto';
-import { withCountFrom } from './lead-teams';
+import { periodOf, withCountFrom } from './lead-teams';
 import { AuthUser } from '@/types/auth-user.interface';
 
 const telemarketer: AuthUser = {
@@ -345,6 +345,40 @@ describe('LeadsService team', () => {
     expect(prisma.leadCall.groupBy).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({ calledAt: { gte: new Date(0) } }),
+      }),
+    );
+  });
+});
+
+describe('LeadsService summary for a period', () => {
+  it('counts registrations and deposits of the chosen days only, East Africa Time', async () => {
+    const { service, prisma } = createService();
+
+    await service.summary(
+      lead,
+      undefined,
+      periodOf('2026-12-10', '2026-12-10'),
+    );
+
+    // Thursday 10 December in Nairobi is 21:00 UTC the day before.
+    const within = {
+      gte: new Date('2026-12-09T21:00:00.000Z'),
+      lt: new Date('2026-12-10T21:00:00.000Z'),
+    };
+    const wheres = prisma.lead.count.mock.calls.map(
+      ([args]: [{ where: Record<string, unknown> }]) => args.where,
+    );
+    expect(wheres).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ registeredAt: within }),
+        expect.objectContaining({
+          deposits: { some: { occurredAt: within } },
+        }),
+      ]),
+    );
+    expect(prisma.leadDeposit.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ occurredAt: within }),
       }),
     );
   });

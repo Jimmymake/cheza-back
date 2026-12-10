@@ -72,6 +72,14 @@ export interface LeadScheduleRun {
   short: boolean;
 }
 
+/** A due hand-out that could give nothing, and why. It is tried again. */
+export interface LeadScheduleTry {
+  day: string;
+  at: string;
+  /** NO_PEOPLE: nobody active in the team. NO_NUMBERS: its pool is empty. */
+  reason: 'NO_PEOPLE' | 'NO_NUMBERS';
+}
+
 export interface LeadSchedule {
   enabled: boolean;
   /** Numbers each telemarketer gets on a hand-out day. */
@@ -91,6 +99,8 @@ export interface LeadSchedule {
   mode: 'ADD' | 'TOP_UP';
   updatedById: string | null;
   lastRun: LeadScheduleRun | null;
+  /** Set while today's hand-out is waiting for people or numbers. */
+  lastTry?: LeadScheduleTry | null;
 }
 
 const DEFAULTS: LeadSchedule = {
@@ -135,7 +145,27 @@ function read(settings: Prisma.JsonValue | null, team: Team): LeadSchedule {
     mode: schedule.mode,
     updatedById: schedule.updatedById,
     lastRun: schedule.lastRun,
+    lastTry: schedule.lastTry ?? null,
   };
+}
+
+/**
+ * When the next hand-out happens, East Africa Time, or null when none is
+ * coming: the first chosen day from today on that has not been done.
+ */
+export function nextHandOut(
+  schedule: LeadSchedule,
+  now: Date,
+): { day: string; time: string } | null {
+  if (!schedule.enabled) return null;
+  const { day: today } = localNow(now);
+  const day = [...schedule.dates]
+    .sort()
+    .find(
+      (date) =>
+        date >= today && !isSunday(date) && schedule.lastRun?.day !== date,
+    );
+  return day ? { day, time: schedule.time } : null;
 }
 
 /** Today's day, date of the month, weekday (1 Monday – 7 Sunday) and clock time in Nairobi. */
@@ -223,7 +253,7 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
   /** The schedule, with what is needed to judge it: pool size and team size. */
   async get(user: AuthUser, team: Team = 'ACQUISITION') {
     const organizationId = user.organizationId;
-    const [organization, unassigned, people] = await Promise.all([
+    const [organization, unassigned, people, pools] = await Promise.all([
       this.prisma.organization.findUniqueOrThrow({
         where: { id: organizationId },
         select: { settings: true },
@@ -238,10 +268,25 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
         },
       }),
       this.activeTelemarketers(organizationId, team),
+      this.prisma.lead.groupBy({
+        by: ['category'],
+        where: { organizationId, deletedAt: null, assignedToId: null },
+        _count: { _all: true },
+      }),
     ]);
+    const schedule = read(organization.settings, team);
     return {
       team,
-      ...read(organization.settings, team),
+      ...schedule,
+      /** The day and time of the next hand-out, or null when none is set. */
+      next: nextHandOut(schedule, new Date()),
+      /**
+       * Unassigned numbers waiting in the other teams' pools: this team's
+       * hand-out never takes them.
+       */
+      otherPools: pools
+        .filter((row) => row.category !== team && row._count._all > 0)
+        .map((row) => ({ team: row.category, unassigned: row._count._all })),
       /** Today in East Africa Time, so the calendar agrees with the server. */
       today: localNow(new Date()).day,
       unassigned,
@@ -278,6 +323,7 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
         dates,
         mode: dto.mode,
         updatedById: user.userId,
+        lastTry: null,
       };
       await this.save(tx, organizationId, organization.settings, team, next);
       await this.audit.log(
@@ -386,6 +432,27 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
             take: wanted,
           })
         : [];
+      // Nothing can be given: nobody in the team, or its pool is empty. The
+      // day is not used up. It is tried again every few minutes, so numbers
+      // uploaded or people added later today still get their hand-out.
+      const reason = !team.length
+        ? ('NO_PEOPLE' as const)
+        : wanted > 0 && !pool.length
+          ? ('NO_NUMBERS' as const)
+          : null;
+      if (reason) {
+        const day = localNow(now).day;
+        if (
+          schedule.lastTry?.day !== day ||
+          schedule.lastTry.reason !== reason
+        ) {
+          await this.save(tx, organizationId, organization.settings, teamName, {
+            ...schedule,
+            lastTry: { day, at: now.toISOString(), reason },
+          });
+        }
+        return null;
+      }
       const given = share(wants, pool.length);
       // The schedule acts for whoever set it; the history needs a name.
       const actorId = schedule.updatedById;
@@ -434,6 +501,7 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
       await this.save(tx, organizationId, organization.settings, teamName, {
         ...schedule,
         lastRun,
+        lastTry: null,
       });
       return lastRun;
     });

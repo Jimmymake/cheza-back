@@ -33,6 +33,7 @@ import {
 } from './dto/lead.dto';
 import { LeadPerformanceService } from './lead-performance.service';
 import { LeadScheduleService } from './lead-schedule.service';
+import { periodOf } from './lead-teams';
 import { LeadTeamsService } from './lead-teams.service';
 import { LeadTrackingService } from './lead-tracking.service';
 import { LeadsService } from './leads.service';
@@ -69,7 +70,11 @@ export class LeadsController {
   @Get('summary')
   @RequirePermissions('lead:read')
   summary(@Query() query: LeadSummaryQueryDto, @CurrentUser() user: AuthUser) {
-    return this.leads.summary(user, query.assignedTo);
+    return this.leads.summary(
+      user,
+      query.assignedTo,
+      periodOf(query.from, query.to),
+    );
   }
 
   /** Ids of the first `take` numbers in a filtered list, for ticking many at once. */

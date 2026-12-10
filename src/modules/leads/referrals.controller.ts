@@ -7,12 +7,14 @@ import {
   ParseUUIDPipe,
   Post,
   Put,
+  Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { RequirePermissions } from '@/common/decorators/require-permissions.decorator';
 import { AuthUser } from '@/types/auth-user.interface';
-import { ReferralLinkDto } from './dto/lead.dto';
+import { PerformanceQueryDto, ReferralLinkDto } from './dto/lead.dto';
+import { periodOf } from './lead-teams';
 import { ReferralsService } from './referrals.service';
 
 /**
@@ -28,14 +30,14 @@ export class ReferralsController {
   /** Everyone's links, for the people who oversee the team. */
   @Get()
   @RequirePermissions('referral:read:all')
-  all(@CurrentUser() user: AuthUser) {
-    return this.referrals.all(user);
+  all(@Query() query: PerformanceQueryDto, @CurrentUser() user: AuthUser) {
+    return this.referrals.all(user, periodOf(query.from, query.to));
   }
 
   @Get('me')
   @RequirePermissions('referral:read')
-  mine(@CurrentUser() user: AuthUser) {
-    return this.referrals.mine(user);
+  mine(@Query() query: PerformanceQueryDto, @CurrentUser() user: AuthUser) {
+    return this.referrals.mine(user, periodOf(query.from, query.to));
   }
 
   /** Adds one more link; the ones already saved stay. */

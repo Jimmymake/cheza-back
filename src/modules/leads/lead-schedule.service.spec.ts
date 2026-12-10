@@ -4,6 +4,7 @@ import {
   LeadScheduleService,
   checkDates,
   isDue,
+  nextHandOut,
   share,
 } from './lead-schedule.service';
 
@@ -242,5 +243,58 @@ describe('daily hand-out', () => {
     );
     expect(await done.service.handOut('org-1', fridayMorning)).toBeNull();
     expect(done.tx.lead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not use up the day when the pool is empty: it waits for numbers', async () => {
+    const { service, tx } = createService(schedule, 0);
+
+    expect(await service.handOut('org-1', fridayMorning)).toBeNull();
+
+    const saved =
+      tx.organization.update.mock.calls[0][0].data.settings.leadSchedules
+        .ACQUISITION;
+    // Not marked as run, so it is still owed when numbers arrive.
+    expect(saved.lastRun).toBeNull();
+    expect(saved.lastTry).toEqual(
+      expect.objectContaining({ day: '2026-12-04', reason: 'NO_NUMBERS' }),
+    );
+    expect(isDue(saved, fridayMorning)).toBe(true);
+  });
+
+  it('waits for people when nobody is in the team', async () => {
+    const { service, tx } = createService(schedule, 500, [], {
+      leadSchedules: { RETENTION: schedule },
+    });
+
+    expect(
+      await service.handOut('org-1', fridayMorning, 'RETENTION'),
+    ).toBeNull();
+
+    const saved =
+      tx.organization.update.mock.calls[0][0].data.settings.leadSchedules
+        .RETENTION;
+    expect(saved.lastTry.reason).toBe('NO_PEOPLE');
+    expect(tx.lead.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('names the next hand-out: the first chosen day not yet done', () => {
+    expect(nextHandOut(schedule, fridayMorning)).toEqual({
+      day: '2026-12-04',
+      time: '08:00',
+    });
+    const ran = {
+      ...schedule,
+      lastRun: {
+        day: '2026-12-04',
+        at: '',
+        assigned: 1,
+        people: 1,
+        short: false,
+      },
+    };
+    expect(nextHandOut(ran, fridayMorning)?.day).toBe('2026-12-07');
+    expect(nextHandOut({ ...schedule, enabled: false }, fridayMorning)).toBe(
+      null,
+    );
   });
 });

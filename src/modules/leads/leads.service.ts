@@ -8,7 +8,14 @@ import { CallOutcome, LeadCategory, Prisma } from '@prisma/client';
 import { AuditService } from '@/modules/audit/audit.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
-import { TEAMS, Team, countFromOf, teamsOf } from './lead-teams';
+import {
+  Period,
+  TEAMS,
+  Team,
+  countFromOf,
+  periodOf,
+  teamsOf,
+} from './lead-teams';
 import {
   AssignLeadsDto,
   DeleteLeadsDto,
@@ -218,7 +225,12 @@ export class LeadsService {
    * The counts shown above the list, for the numbers the caller may see. The
    * lead can narrow it to one telemarketer to see how that person is doing.
    */
-  async summary(user: AuthUser, assignedTo?: string) {
+  async summary(
+    user: AuthUser,
+    assignedTo?: string,
+    period: Period = periodOf(),
+  ) {
+    const within = { gte: period.start, lt: period.end };
     const base = this.filter({ assignedTo }, user);
     const now = new Date();
     const [
@@ -245,10 +257,11 @@ export class LeadsService {
       this.prisma.lead.count({ where: { ...base, callCount: { gt: 0 } } }),
       this.prisma.lead.count({ where: { ...base, callbackAt: { lte: now } } }),
       this.prisma.lead.count({
-        where: { ...base, registeredAt: { not: null } },
+        where: { ...base, registeredAt: within },
       }),
+      // Players who paid in during the period, each counted once.
       this.prisma.lead.count({
-        where: { ...base, depositedAt: { not: null } },
+        where: { ...base, deposits: { some: { occurredAt: within } } },
       }),
     ]);
     // How the last call to each number went.
@@ -264,7 +277,7 @@ export class LeadsService {
       ]),
     ) as Record<CallOutcome, number>;
     const paidIn = await this.prisma.leadDeposit.aggregate({
-      where: { lead: base },
+      where: { lead: base, occurredAt: within },
       _sum: { amount: true },
     });
     const byCategory = await this.prisma.lead.groupBy({

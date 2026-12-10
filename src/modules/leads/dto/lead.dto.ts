@@ -212,6 +212,18 @@ export class LeadSummaryQueryDto {
   @IsString()
   @MaxLength(40)
   assignedTo?: string;
+
+  /**
+   * With a period, registrations, depositing players and the amount are
+   * those of these days only (East Africa Time). Left out, they are all-time.
+   */
+  @IsOptional()
+  @Matches(DAY, { message: 'from must look like 2026-12-04' })
+  from?: string;
+
+  @IsOptional()
+  @Matches(DAY, { message: 'to must look like 2026-12-04' })
+  to?: string;
 }
 
 /** Which days of a month had numbers given out, for the calendar above the list. */

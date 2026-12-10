@@ -168,3 +168,24 @@ export async function teamsOf(
   }
   return teams;
 }
+
+/** A span of time: from `start` up to, not including, `end`. */
+export interface Period {
+  start: Date;
+  end: Date;
+}
+
+const EVER: Period = { start: new Date(0), end: new Date('9999-12-31') };
+
+/**
+ * The whole days from `from` to `to` (2026-12-10), East Africa Time (UTC+3).
+ * With neither given it is all of time, so totals stay cumulative.
+ */
+export function periodOf(from?: string, to?: string): Period {
+  if (!from && !to) return EVER;
+  const start = from ? new Date(`${from}T00:00:00+03:00`) : EVER.start;
+  const end = to
+    ? new Date(new Date(`${to}T00:00:00+03:00`).getTime() + 24 * 60 * 60 * 1000)
+    : EVER.end;
+  return { start, end };
+}

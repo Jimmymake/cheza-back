@@ -11,7 +11,7 @@ import { AuditService } from '@/modules/audit/audit.service';
 import { PlatformService } from '@/modules/platform/platform.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
-import { teamsOf } from './lead-teams';
+import { Period, periodOf, teamsOf } from './lead-teams';
 import {
   PlatformMovement,
   readCodeOwner,
@@ -105,12 +105,15 @@ export class ReferralsService {
   ) {}
 
   /** The caller's own links, what each has brought in, and the sum. */
-  async mine(user: AuthUser) {
+  async mine(user: AuthUser, period: Period = periodOf()) {
     const links = await this.prisma.referralLink.findMany({
       where: { organizationId: user.organizationId, userId: user.userId },
       orderBy: { createdAt: 'asc' },
     });
-    const stats = await this.stats(links.map((link) => link.id));
+    const stats = await this.stats(
+      links.map((link) => link.id),
+      period,
+    );
     const rows = links.map((link) => ({
       id: link.id,
       ...this.present(link),
@@ -262,7 +265,7 @@ export class ReferralsService {
   }
 
   /** One row per person with all their links added up, and the company totals. */
-  async all(user: AuthUser) {
+  async all(user: AuthUser, period: Period = periodOf()) {
     const links = await this.prisma.referralLink.findMany({
       where: { organizationId: user.organizationId },
       include: {
@@ -270,7 +273,10 @@ export class ReferralsService {
       },
       orderBy: { createdAt: 'asc' },
     });
-    const stats = await this.stats(links.map((link) => link.id));
+    const stats = await this.stats(
+      links.map((link) => link.id),
+      period,
+    );
     const byPerson = new Map<
       string,
       {
@@ -505,7 +511,14 @@ export class ReferralsService {
     };
   }
 
-  private async stats(linkIds: string[]): Promise<Map<string, ReferralStats>> {
+  /**
+   * What each link brought in during the period: players who signed up in
+   * it, and the money moved in it by any of the link's players.
+   */
+  private async stats(
+    linkIds: string[],
+    period: Period,
+  ): Promise<Map<string, ReferralStats>> {
     const result = new Map<string, ReferralStats>();
     if (!linkIds.length) return result;
     const rows = await this.prisma.$queryRaw<
@@ -520,7 +533,10 @@ export class ReferralsService {
       }>
     >`
       SELECT s.link_id AS "linkId",
-             count(DISTINCT s.id)::int AS signups,
+             count(DISTINCT s.id) FILTER (
+               WHERE s.registered_at >= ${period.start}::timestamp
+                 AND s.registered_at < ${period.end}::timestamp
+             )::int AS signups,
              count(DISTINCT s.id) FILTER (WHERE t.type = 'DEPOSIT')::int AS depositors,
              coalesce(sum(t.amount) FILTER (WHERE t.type = 'DEPOSIT'), 0)::text AS deposits,
              count(t.id) FILTER (WHERE t.type = 'DEPOSIT')::int AS "depositCount",
@@ -528,6 +544,8 @@ export class ReferralsService {
              count(t.id) FILTER (WHERE t.type = 'WITHDRAWAL')::int AS "withdrawalCount"
       FROM referral_signups s
       LEFT JOIN referral_transactions t ON t.signup_id = s.id
+        AND t.occurred_at >= ${period.start}::timestamp
+        AND t.occurred_at < ${period.end}::timestamp
       WHERE s.link_id IN (${Prisma.join(linkIds.map((id) => Prisma.sql`${id}::uuid`))})
       GROUP BY s.link_id`;
     for (const { linkId, deposits, withdrawals, ...counts } of rows) {
