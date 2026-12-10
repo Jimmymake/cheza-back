@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { Public } from '@/common/decorators/public.decorator';
+import { AllowBeforeCheckIn } from '@/common/decorators/allow-before-check-in.decorator';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { AuthUser } from '@/types/auth-user.interface';
 import { AuthService, RequestContext } from './auth.service';
@@ -19,6 +20,7 @@ import { SwitchOrganizationDto } from './dto/switch-organization.dto';
 import { ResendCodeDto, VerifyLoginDto } from './dto/two-step.dto';
 
 @ApiTags('auth')
+@AllowBeforeCheckIn()
 @Controller('auth')
 export class AuthController {
   private readonly cookieName: string;

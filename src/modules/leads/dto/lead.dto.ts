@@ -281,14 +281,24 @@ export class ReferralLinkDto {
   link!: string;
 }
 
-/** Removes many numbers at once: the ones listed, or every number in the company. */
+/**
+ * Removes many numbers at once: the ones listed, the ones one telemarketer
+ * holds, or every number in the company.
+ */
 export class DeleteLeadsDto {
-  @ValidateIf((dto: DeleteLeadsDto) => dto.all !== true)
+  @ValidateIf(
+    (dto: DeleteLeadsDto) => dto.all !== true && dto.assignedToId == null,
+  )
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(MAX_ASSIGN_ROWS)
   @IsUUID(undefined, { each: true })
   leadIds?: string[];
+
+  /** Removes every number this telemarketer holds now. */
+  @IsOptional()
+  @IsUUID()
+  assignedToId?: string;
 
   /** True removes every number, whoever holds it. */
   @IsOptional()

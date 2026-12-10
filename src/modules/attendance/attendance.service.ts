@@ -14,6 +14,7 @@ import { OfficeAddressService } from './office-address.service';
 import {
   AttendanceSettings,
   DAY_MS,
+  OPEN_FOR_MS,
   attendanceSettingsOf,
   dayDate,
   ipAllowed,
@@ -24,6 +25,7 @@ import {
   today,
   withAttendanceSettings,
   workDay,
+  worksOnlyCheckedIn,
 } from './attendance-rules';
 import {
   AttendanceSettingsDto,
@@ -38,7 +40,6 @@ const MAX_SUMMARY_DAYS = 366;
 /** People still expected at work. */
 const WORKING = ['ACTIVE', 'PROBATION', 'ON_LEAVE'] as const;
 /** A check-in left open longer than this can only be closed by a supervisor. */
-const OPEN_FOR_MS = 24 * 60 * 60 * 1000;
 /** With no check-out, work is counted for this long after the check-in. */
 const WORK_WINDOW_HOURS = 16;
 export const ANYWHERE_PERMISSION = 'attendance:anywhere';
@@ -110,6 +111,8 @@ export class AttendanceService {
       employee: true as const,
       shift: employee.shift,
       shiftTimes: settings.shifts[employee.shift],
+      /** True while the person may only view: see CheckedInGuard. */
+      viewOnly: worksOnlyCheckedIn(user.roles) && !open,
       /** What the person should do next. */
       next: (open ? 'CHECK_OUT' : record?.checkInAt ? 'DONE' : 'CHECK_IN') as
         'CHECK_IN' | 'CHECK_OUT' | 'DONE',

@@ -675,18 +675,34 @@ export class LeadsService {
   }
 
   /**
-   * Takes many numbers off the list at once: the ones named, or all of them.
+   * Takes many numbers off the list at once: the ones named, the ones one
+   * telemarketer holds, or all of them.
    * Like removing one, a number uploaded again comes back with its history.
    */
   async removeMany(dto: DeleteLeadsDto, user: AuthUser) {
     const organizationId = user.organizationId;
+    const holder = dto.assignedToId ?? null;
+    const picked = dto.leadIds?.length ? dto.leadIds : null;
+    // Exactly one way of choosing, so a slip never removes more than meant.
+    const ways = [dto.all === true, holder !== null, picked !== null];
+    if (ways.filter(Boolean).length !== 1) {
+      throw new BadRequestException({
+        code: 'LEAD_DELETE_CHOICE',
+        message:
+          'Choose the numbers to remove, one telemarketer, or all numbers',
+      });
+    }
     const all = dto.all === true;
     const removed = await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.lead.updateMany({
         where: {
           organizationId,
           deletedAt: null,
-          ...(all ? {} : { id: { in: dto.leadIds ?? [] } }),
+          ...(holder
+            ? { assignedToId: holder }
+            : picked
+              ? { id: { in: picked } }
+              : {}),
         },
         data: { deletedAt: new Date(), assignedToId: null, assignedAt: null },
       });
@@ -700,7 +716,11 @@ export class LeadsService {
             targetType: 'organization',
             targetId: organizationId,
             correlationId: user.requestId,
-            metadata: { count, all },
+            metadata: {
+              count,
+              all,
+              ...(holder ? { assignedToId: holder } : {}),
+            },
           },
           tx,
         );

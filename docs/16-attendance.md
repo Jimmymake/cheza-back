@@ -38,3 +38,13 @@ If the server has no email set up (`EMAIL_API_KEY` empty) no code can be sent, s
 Errors: `ATTENDANCE_NO_EMPLOYEE`, `ATTENDANCE_NOT_AT_OFFICE`, `ATTENDANCE_ALREADY_CHECKED_IN`, `ATTENDANCE_NOT_CHECKED_IN`, `ATTENDANCE_CODE_INVALID`, `ATTENDANCE_CODE_EXPIRED`, `ATTENDANCE_CODE_TOO_SOON`, `ATTENDANCE_CODE_SEND_FAILED`, `ATTENDANCE_TIMES_INVALID`, `ATTENDANCE_OUT_OF_SCOPE`.
 
 Audit: `attendance.checked_in`, `attendance.checked_out`, `attendance.corrected` (before and after), `attendance.shift_changed`, `attendance.settings_updated`.
+
+## View only until checked in
+
+A telemarketer (the `TELEMARKETER` role, without `TELEMARKETER_LEAD` or
+`SUPER_ADMIN`) can look at everything they normally see, but every change is
+refused with `ATTENDANCE_CHECK_IN_REQUIRED` until they have checked in, and
+again after they check out. Signing in and out and the check-in itself are
+always allowed. `GET /attendance/me` returns `viewOnly` so the screens can
+disable their buttons. Someone with no employee record cannot check in, so
+they are not held back: give every telemarketer an employee record.

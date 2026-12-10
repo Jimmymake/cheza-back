@@ -390,6 +390,42 @@ describe('LeadsService bulk delete', () => {
     );
     expect(audit.log).not.toHaveBeenCalled();
   });
+
+  it('removes only the numbers one telemarketer holds', async () => {
+    const { service, tx, audit } = createService();
+    tx.lead.updateMany.mockResolvedValue({ count: 40 });
+
+    const result = await service.removeMany({ assignedToId: 'tm-1' }, lead);
+
+    expect(result).toEqual({ removed: 40 });
+    expect(tx.lead.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          organizationId: 'org-1',
+          deletedAt: null,
+          assignedToId: 'tm-1',
+        },
+      }),
+    );
+    expect(audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: { count: 40, all: false, assignedToId: 'tm-1' },
+      }),
+      tx,
+    );
+  });
+
+  it('refuses a request that does not say plainly what to remove', async () => {
+    const { service, tx } = createService();
+
+    await expect(service.removeMany({}, lead)).rejects.toThrow(
+      BadRequestException,
+    );
+    await expect(
+      service.removeMany({ all: true, assignedToId: 'tm-1' }, lead),
+    ).rejects.toThrow(BadRequestException);
+    expect(tx.lead.updateMany).not.toHaveBeenCalled();
+  });
 });
 
 describe('LeadsService and teams', () => {

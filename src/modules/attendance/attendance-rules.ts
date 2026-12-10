@@ -175,3 +175,18 @@ export function ipAllowed(
     return Math.floor(given / size) === Math.floor(range / size);
   });
 }
+
+/** How long a check-in with no check-out still counts as being at work. */
+export const OPEN_FOR_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Who may change nothing until they have checked in: telemarketers. A Lead
+ * Telemarketer and the Super Admin run the floor and are never held back.
+ */
+export function worksOnlyCheckedIn(roles: string[]): boolean {
+  return (
+    roles.includes('TELEMARKETER') &&
+    !roles.includes('TELEMARKETER_LEAD') &&
+    !roles.includes('SUPER_ADMIN')
+  );
+}

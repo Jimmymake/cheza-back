@@ -1,3 +1,4 @@
+import { AllowBeforeCheckIn } from '@/common/decorators/allow-before-check-in.decorator';
 import { Body, Controller, Get, Ip, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
@@ -21,6 +22,7 @@ import {
  */
 @ApiTags('attendance')
 @ApiBearerAuth()
+@AllowBeforeCheckIn()
 @Controller('attendance')
 export class AttendanceController {
   constructor(private readonly attendance: AttendanceService) {}

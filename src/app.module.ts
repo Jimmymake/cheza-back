@@ -6,6 +6,7 @@ import { envValidationSchema } from '@/config/env.validation';
 import { AllExceptionsFilter } from '@/common/filters/all-exceptions.filter';
 import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '@/common/guards/permissions.guard';
+import { CheckedInGuard } from '@/common/guards/checked-in.guard';
 import { RequestIdMiddleware } from '@/common/middleware/request-id.middleware';
 import { ResponseInterceptor } from '@/common/interceptors/response.interceptor';
 import { PrismaModule } from '@/prisma/prisma.module';
@@ -58,6 +59,7 @@ import { RbacModule } from '@/modules/rbac/rbac.module';
     { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: PermissionsGuard },
+    { provide: APP_GUARD, useClass: CheckedInGuard },
   ],
 })
 export class AppModule implements NestModule {
