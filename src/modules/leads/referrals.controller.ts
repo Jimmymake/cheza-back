@@ -34,6 +34,34 @@ export class ReferralsController {
     return this.referrals.all(user, periodOf(query.from, query.to));
   }
 
+  /** Acquisition telemarketers and the links each holds, to hand links out. */
+  @Get('links')
+  @RequirePermissions('referral:manage')
+  managed(@CurrentUser() user: AuthUser) {
+    return this.referrals.managed(user);
+  }
+
+  /** Gives a telemarketer one more link. */
+  @Post('users/:userId/links')
+  @RequirePermissions('referral:manage')
+  addFor(
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: ReferralLinkDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.referrals.addFor(userId, dto.link, user);
+  }
+
+  /** Takes a link away from whoever holds it. */
+  @Delete('links/:id')
+  @RequirePermissions('referral:manage')
+  removeFor(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.referrals.removeFor(id, user);
+  }
+
   @Get('me')
   @RequirePermissions('referral:read')
   mine(@Query() query: PerformanceQueryDto, @CurrentUser() user: AuthUser) {

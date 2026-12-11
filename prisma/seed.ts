@@ -75,6 +75,7 @@ const permissionCatalog: Array<[string, string]> = [
   ['referral:read', 'Have a ChezaScore sign-up link and see its results'],
   ['referral:read:all', "View everyone's sign-up links and results"],
   ['referral:multiple', 'Have more than one ChezaScore sign-up link'],
+  ['referral:manage', "Add and remove telemarketers' sign-up links"],
   ['telemarketing:report:read', 'View telemarketer performance'],
   ['player:read', 'Look up players on the ChezaScore platform'],
   ['ticket:read', 'View tickets'],
@@ -204,6 +205,8 @@ const rolePermissions: Record<string, string[]> = {
     'call_script:read',
     'referral:read',
     'referral:read:all',
+    // Hands sign-up links out: telemarketers no longer add their own.
+    'referral:manage',
     'player:read',
     // Raises tickets and sees everyone's, to follow the team's issues.
     'ticket:read',

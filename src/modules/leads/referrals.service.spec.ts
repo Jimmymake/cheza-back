@@ -17,9 +17,11 @@ const telemarketer: AuthUser = {
   requestId: 'request-1',
 };
 
-const several: AuthUser = {
+const manager: AuthUser = {
   ...telemarketer,
-  permissions: ['referral:read', 'referral:multiple'],
+  userId: 'user-lead',
+  roles: ['TELEMARKETER_LEAD'],
+  permissions: ['referral:read', 'referral:read:all', 'referral:manage'],
 };
 
 function createService() {
@@ -61,10 +63,18 @@ function createService() {
     listSignupsByReferralCode: jest.fn().mockResolvedValue({ users: [] }),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const leads = {
+    telemarketers: jest.fn().mockResolvedValue([
+      { id: 'user-tm', firstName: 'T', lastName: 'M', team: 'ACQUISITION' },
+      { id: 'user-new', firstName: 'N', lastName: 'W', team: 'ACQUISITION' },
+      { id: 'user-conv', firstName: 'C', lastName: 'V', team: 'CONVERSION' },
+    ]),
+  };
   const service = new ReferralsService(
     prisma as never,
     platform as never,
     audit as never,
+    leads as never,
   );
   return { service, prisma, tx, platform, audit };
 }
@@ -82,28 +92,57 @@ describe('referral links', () => {
     expect(parseReferralCode('not a code!')).toBeNull();
   });
 
-  it('saves a link the platform knows, in the platform spelling', async () => {
+  it('lets the lead give a telemarketer a link, in the platform spelling', async () => {
     const { service, tx, audit, platform } = createService();
 
-    await service.addMine('chezascore.com/register?ref=34a4p1vy', telemarketer);
+    await service.addFor(
+      'user-tm',
+      'chezascore.com/register?ref=34a4p1vy',
+      manager,
+    );
 
     expect(platform.findReferralCodeOwner).toHaveBeenCalledWith('34a4p1vy');
     expect(tx.referralLink.create).toHaveBeenCalledWith({
       data: { organizationId: 'org-1', userId: 'user-tm', code: '34A4P1VY' },
     });
     expect(audit.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'referral.link_set' }),
+      expect.objectContaining({
+        action: 'referral.link_set',
+        actorId: 'user-lead',
+        metadata: { forUserId: 'user-tm' },
+      }),
       tx,
     );
   });
 
-  it('allows only one link without the permission for more', async () => {
-    const { service, prisma, tx } = createService();
-    prisma.referralLink.count.mockResolvedValue(1);
+  it('no longer lets a telemarketer add or remove a link themselves', async () => {
+    const { service, tx } = createService();
 
     await expect(
       service.addMine('34A4P1VY', telemarketer),
     ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.addFor('user-tm', '34A4P1VY', telemarketer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.removeMine('link-1', telemarketer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      service.removeFor('link-1', telemarketer),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.referralLink.create).not.toHaveBeenCalled();
+    expect(tx.referralLink.delete).not.toHaveBeenCalled();
+  });
+
+  it('gives links only to Acquisition telemarketers of this company', async () => {
+    const { service, tx } = createService();
+
+    await expect(
+      service.addFor('user-stranger', '34A4P1VY', manager),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      service.addFor('user-conv', '34A4P1VY', manager),
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(tx.referralLink.create).not.toHaveBeenCalled();
   });
 
@@ -111,7 +150,7 @@ describe('referral links', () => {
     const { service, prisma, tx } = createService();
     prisma.referralLink.count.mockResolvedValue(1);
 
-    await service.addMine('34A4P1VY', several);
+    await service.addFor('user-tm', '34A4P1VY', manager);
 
     expect(tx.referralLink.create).toHaveBeenCalledTimes(1);
     expect(tx.referralLink.delete).not.toHaveBeenCalled();
@@ -123,41 +162,66 @@ describe('referral links', () => {
       userId: 'user-tm',
     });
     await expect(
-      twice.service.addMine('34A4P1VY', telemarketer),
+      twice.service.addFor('user-tm', '34A4P1VY', manager),
     ).rejects.toBeInstanceOf(ConflictException);
 
     const full = createService();
     full.prisma.referralLink.count.mockResolvedValue(10);
     await expect(
-      full.service.addMine('34A4P1VY', several),
+      full.service.addFor('user-tm', '34A4P1VY', manager),
     ).rejects.toBeInstanceOf(BadRequestException);
     expect(full.tx.referralLink.create).not.toHaveBeenCalled();
   });
 
-  it('removes only a link that belongs to the caller', async () => {
+  it("lets the lead remove anyone's link in the company", async () => {
     const { service, prisma, tx, audit } = createService();
-    await expect(
-      service.removeMine('link-9', telemarketer),
-    ).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.removeFor('link-9', manager)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
 
     prisma.referralLink.findFirst.mockResolvedValue({
       id: 'link-1',
       code: '34A4P1VY',
+      userId: 'user-tm',
     });
-    await service.removeMine('link-1', telemarketer);
+    await service.removeFor('link-1', manager);
 
     expect(prisma.referralLink.findFirst).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        where: { id: 'link-1', organizationId: 'org-1', userId: 'user-tm' },
+        where: { id: 'link-1', organizationId: 'org-1' },
       }),
     );
     expect(tx.referralLink.delete).toHaveBeenCalledWith({
       where: { id: 'link-1' },
     });
     expect(audit.log).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'referral.link_removed' }),
+      expect.objectContaining({
+        action: 'referral.link_removed',
+        metadata: { forUserId: 'user-tm' },
+      }),
       tx,
     );
+  });
+
+  it('lists every Acquisition telemarketer, with or without a link', async () => {
+    const { service, prisma } = createService();
+    prisma.referralLink.findMany.mockResolvedValue([
+      {
+        id: 'link-1',
+        userId: 'user-tm',
+        code: '34A4P1VY',
+        createdAt: new Date('2026-12-01T08:00:00Z'),
+        signupsSyncedAt: null,
+        historyReadAt: null,
+      },
+    ]);
+
+    const people = await service.managed(manager);
+
+    expect(people.map((person) => [person.id, person.links.length])).toEqual([
+      ['user-tm', 1],
+      ['user-new', 0],
+    ]);
   });
 
   it('adds up every link a person has', async () => {
@@ -196,7 +260,7 @@ describe('referral links', () => {
     const unknown = createService();
     unknown.platform.findReferralCodeOwner.mockResolvedValue({ users: [] });
     await expect(
-      unknown.service.addMine('ZZZZ9999', telemarketer),
+      unknown.service.addFor('user-tm', 'ZZZZ9999', manager),
     ).rejects.toBeInstanceOf(BadRequestException);
 
     const taken = createService();
@@ -204,7 +268,7 @@ describe('referral links', () => {
       userId: 'user-other',
     });
     await expect(
-      taken.service.addMine('34A4P1VY', telemarketer),
+      taken.service.addFor('user-tm', '34A4P1VY', manager),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(taken.tx.referralLink.create).not.toHaveBeenCalled();
   });
@@ -344,6 +408,8 @@ describe('referral links', () => {
       links: [],
       stats: expect.objectContaining({ signups: 0, deposits: '0.00' }),
       allowed: true,
+      // A telemarketer's links are added for them.
+      canEdit: false,
     });
   });
 });

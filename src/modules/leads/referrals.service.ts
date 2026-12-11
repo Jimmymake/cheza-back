@@ -12,6 +12,7 @@ import { PlatformService } from '@/modules/platform/platform.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
 import { Period, periodOf, teamsOf } from './lead-teams';
+import { LeadsService } from './leads.service';
 import {
   PlatformMovement,
   readCodeOwner,
@@ -26,6 +27,8 @@ const SIGNUPS_PER_PAGE = 100;
 const TRACKING_WINDOW_DAYS = 30;
 const MAX_SIGNUP_PAGES = 50;
 const MAX_LINKS_PER_PERSON = 10;
+/** Adding and removing telemarketers' links. */
+const MANAGE_PERMISSION = 'referral:manage';
 
 export interface ReferralStats {
   signups: number;
@@ -102,6 +105,7 @@ export class ReferralsService {
     private readonly prisma: PrismaService,
     private readonly platform: PlatformService,
     private readonly audit: AuditService,
+    private readonly leads: LeadsService,
   ) {}
 
   /** The caller's own links, what each has brought in, and the sum. */
@@ -124,6 +128,8 @@ export class ReferralsService {
       stats: sum(rows.map((row) => row.stats)),
       /** Sign-up links are for Acquisition; the other teams work numbers only. */
       allowed: await this.inAcquisition(user),
+      /** False for a telemarketer: their links are added for them. */
+      canEdit: this.manages(user),
     };
   }
 
@@ -134,16 +140,73 @@ export class ReferralsService {
     return (teams.get(user.userId) ?? 'ACQUISITION') === 'ACQUISITION';
   }
 
+  /** Whether the caller hands out links: the Lead Telemarketer and admins. */
+  private manages(user: AuthUser): boolean {
+    return (
+      user.roles.includes('SUPER_ADMIN') ||
+      user.permissions.includes(MANAGE_PERMISSION)
+    );
+  }
+
+  private assertManages(user: AuthUser): void {
+    if (this.manages(user)) return;
+    throw new ForbiddenException({
+      code: 'REFERRAL_MANAGED_FOR_YOU',
+      message:
+        'Your sign-up link is added by your Lead Telemarketer or an admin. Ask them to add or change it.',
+    });
+  }
+
   /**
-   * Adds one more link for the caller after checking the code exists on
-   * ChezaScore. The links already saved stay as they are.
+   * Every Acquisition telemarketer with the links they hold, for the people
+   * who hand links out. Someone with no link yet is listed too.
    */
-  async addMine(input: string, user: AuthUser) {
-    if (!(await this.inAcquisition(user))) {
-      throw new ForbiddenException({
+  async managed(user: AuthUser) {
+    this.assertManages(user);
+    const organizationId = user.organizationId;
+    const people = (await this.leads.telemarketers(organizationId)).filter(
+      (member) => member.team === 'ACQUISITION',
+    );
+    const links = await this.prisma.referralLink.findMany({
+      where: {
+        organizationId,
+        userId: { in: people.map((member) => member.id) },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return people.map((member) => ({
+      id: member.id,
+      firstName: member.firstName,
+      lastName: member.lastName,
+      status: member.status,
+      links: links
+        .filter((link) => link.userId === member.id)
+        .map((link) => ({ id: link.id, ...this.present(link) })),
+    }));
+  }
+
+  /**
+   * Gives a telemarketer one more link, after checking the code exists on
+   * ChezaScore. Only the Lead Telemarketer and admins do this; the links the
+   * person already holds stay as they are.
+   */
+  async addFor(targetUserId: string, input: string, user: AuthUser) {
+    this.assertManages(user);
+    const organizationId = user.organizationId;
+    const target = (await this.leads.telemarketers(organizationId)).find(
+      (member) => member.id === targetUserId,
+    );
+    if (!target) {
+      throw new NotFoundException({
+        code: 'REFERRAL_PERSON_NOT_FOUND',
+        message: 'That person is not a telemarketer here',
+      });
+    }
+    if (target.team !== 'ACQUISITION') {
+      throw new BadRequestException({
         code: 'REFERRAL_ACQUISITION_ONLY',
         message:
-          'Sign-up links are for the Acquisition team. Your results come from the numbers given to you.',
+          'Sign-up links are for the Acquisition team. The other teams work numbers only.',
       });
     }
     const typed = parseReferralCode(input);
@@ -151,7 +214,7 @@ export class ReferralsService {
       throw new BadRequestException({
         code: 'REFERRAL_LINK_INVALID',
         message:
-          'Paste your whole ChezaScore link, or just the code at the end of it',
+          'Paste the whole ChezaScore link, or just the code at the end of it',
       });
     }
     const code = readCodeOwner(
@@ -165,17 +228,16 @@ export class ReferralsService {
       });
     }
 
-    const organizationId = user.organizationId;
     const taken = await this.prisma.referralLink.findUnique({
       where: { organizationId_code: { organizationId, code } },
       select: { userId: true },
     });
     if (taken) {
       throw new ConflictException(
-        taken.userId === user.userId
+        taken.userId === targetUserId
           ? {
               code: 'REFERRAL_LINK_EXISTS',
-              message: 'You have already added that link',
+              message: 'This person already has that link',
             }
           : {
               code: 'REFERRAL_CODE_TAKEN',
@@ -184,25 +246,18 @@ export class ReferralsService {
       );
     }
     const owned = await this.prisma.referralLink.count({
-      where: { organizationId, userId: user.userId },
+      where: { organizationId, userId: targetUserId },
     });
-    if (owned >= 1 && !this.mayHaveSeveral(user)) {
-      throw new ForbiddenException({
-        code: 'REFERRAL_ONE_LINK_ONLY',
-        message:
-          'You can have one link. Remove it to save a different one, or ask an admin to allow more.',
-      });
-    }
     if (owned >= MAX_LINKS_PER_PERSON) {
       throw new BadRequestException({
         code: 'REFERRAL_LINK_LIMIT',
-        message: `You can have at most ${MAX_LINKS_PER_PERSON} links. Remove one first.`,
+        message: `A person can have at most ${MAX_LINKS_PER_PERSON} links. Remove one first.`,
       });
     }
 
     await this.prisma.$transaction(async (tx) => {
       await tx.referralLink.create({
-        data: { organizationId, userId: user.userId, code },
+        data: { organizationId, userId: targetUserId, code },
       });
       await this.audit.log(
         {
@@ -213,37 +268,31 @@ export class ReferralsService {
           targetType: 'referral_code',
           targetId: code,
           correlationId: user.requestId,
+          metadata: { forUserId: targetUserId },
         },
         tx,
       );
     });
     // Show today's sign-ups straight away instead of after the next check.
     await this.syncSignups();
-    return this.mine(user);
-  }
-
-  /** More than one link needs `referral:multiple`. */
-  private mayHaveSeveral(user: AuthUser): boolean {
-    return (
-      user.roles.includes('SUPER_ADMIN') ||
-      user.permissions.includes('referral:multiple')
-    );
+    return this.managed(user);
   }
 
   /**
-   * Removes one of the caller's links with its sign-up and money counts.
-   * Numbers on the leads list already marked through it stay as they are.
+   * Takes a link away from a telemarketer, with its sign-up and money
+   * counts. Players already counted for the person stay counted.
    */
-  async removeMine(linkId: string, user: AuthUser) {
+  async removeFor(linkId: string, user: AuthUser) {
+    this.assertManages(user);
     const organizationId = user.organizationId;
     const link = await this.prisma.referralLink.findFirst({
-      where: { id: linkId, organizationId, userId: user.userId },
-      select: { id: true, code: true },
+      where: { id: linkId, organizationId },
+      select: { id: true, code: true, userId: true },
     });
     if (!link) {
       throw new NotFoundException({
         code: 'REFERRAL_LINK_NOT_FOUND',
-        message: 'That link is not one of yours',
+        message: 'That link no longer exists',
       });
     }
     await this.prisma.$transaction(async (tx) => {
@@ -257,10 +306,40 @@ export class ReferralsService {
           targetType: 'referral_code',
           targetId: link.code,
           correlationId: user.requestId,
+          metadata: { forUserId: link.userId },
         },
         tx,
       );
     });
+    return this.managed(user);
+  }
+
+  /**
+   * The older way: a person saving their own link. Links are now handed out
+   * by the Lead Telemarketer and admins, who may still add one to themselves.
+   */
+  async addMine(input: string, user: AuthUser) {
+    await this.addFor(user.userId, input, user);
+    return this.mine(user);
+  }
+
+  async removeMine(linkId: string, user: AuthUser) {
+    this.assertManages(user);
+    const own = await this.prisma.referralLink.findFirst({
+      where: {
+        id: linkId,
+        organizationId: user.organizationId,
+        userId: user.userId,
+      },
+      select: { id: true },
+    });
+    if (!own) {
+      throw new NotFoundException({
+        code: 'REFERRAL_LINK_NOT_FOUND',
+        message: 'That link is not one of yours',
+      });
+    }
+    await this.removeFor(linkId, user);
     return this.mine(user);
   }
 

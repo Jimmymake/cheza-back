@@ -162,3 +162,14 @@ those who registered after their call, one row each (`source` is `LINK`,
 has moved on to another team stays on the list with `movedAt`
 (`leads.left_acquisition_at`); deposits after the move were never credited, so
 the money stops at the move. The Leads page shows it as the Players tab.
+
+## Who adds sign-up links
+
+Links are handed out by the Lead Telemarketer and admins (`referral:manage`;
+the Super Admin has it like everything else). `GET /referrals/links` lists the
+Acquisition telemarketers with their links, `POST /referrals/users/:userId/links`
+gives a person a link and `DELETE /referrals/links/:id` takes one away. A
+telemarketer only reads their link (`GET /referrals/me` returns `canEdit:
+false`); `POST`/`DELETE /referrals/me` are refused for them with
+`REFERRAL_MANAGED_FOR_YOU`. The screen is the Sign-up links card on the Assign
+numbers page, Acquisition tab.
