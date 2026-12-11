@@ -285,7 +285,13 @@ export class LeadScheduleService implements OnModuleInit, OnModuleDestroy {
        * hand-out never takes them.
        */
       otherPools: pools
-        .filter((row) => row.category !== team && row._count._all > 0)
+        .filter(
+          (row) =>
+            row.category !== team &&
+            // An active player is nobody's to call: it is never handed out.
+            (TEAMS as readonly string[]).includes(row.category) &&
+            row._count._all > 0,
+        )
         .map((row) => ({ team: row.category, unassigned: row._count._all })),
       /** Today in East Africa Time, so the calendar agrees with the server. */
       today: localNow(new Date()).day,

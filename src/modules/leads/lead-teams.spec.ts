@@ -230,7 +230,14 @@ describe('LeadTeamsService', () => {
 
     // AUTO hands it back to the system without choosing a category.
     await service.move({ leadIds: ['lead-1'], category: 'AUTO' }, lead);
-    expect(tx.lead.updateMany.mock.calls[1][0].data).toEqual({
+    // The day it moved on is written once, right after the move itself.
+    expect(tx.lead.updateMany.mock.calls[1][0]).toEqual(
+      expect.objectContaining({
+        where: expect.objectContaining({ leftAcquisitionAt: null }),
+        data: { leftAcquisitionAt: expect.any(Date) },
+      }),
+    );
+    expect(tx.lead.updateMany.mock.calls[2][0].data).toEqual({
       categoryPinned: false,
       assignedToId: null,
       assignedAt: null,

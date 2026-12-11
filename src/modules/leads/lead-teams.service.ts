@@ -204,6 +204,17 @@ export class LeadTeamsService {
             : {}),
         },
       });
+      if (dto.category === 'CONVERSION' || dto.category === 'RETENTION') {
+        // The day it moved on, kept from the first time only.
+        await tx.lead.updateMany({
+          where: {
+            organizationId,
+            id: { in: dto.leadIds },
+            leftAcquisitionAt: null,
+          },
+          data: { leftAcquisitionAt: new Date() },
+        });
+      }
       await this.audit.log(
         {
           organizationId,
@@ -251,6 +262,10 @@ export class LeadTeamsService {
           owner_team = CASE WHEN c.next IN ('CONVERSION', 'RETENTION') THEN NULL ELSE l.owner_team END,
           owner_since = CASE WHEN c.next IN ('CONVERSION', 'RETENTION') THEN NULL ELSE l.owner_since END,
           left_acquisition = l.left_acquisition OR c.next IN ('CONVERSION', 'RETENTION'),
+          left_acquisition_at = CASE
+            WHEN l.left_acquisition_at IS NULL AND c.next IN ('CONVERSION', 'RETENTION')
+              THEN ${now}::timestamp
+            ELSE l.left_acquisition_at END,
           updated_at = now()
       FROM (
         SELECT l2.id,

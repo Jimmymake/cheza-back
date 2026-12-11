@@ -252,6 +252,27 @@ export class PerformanceQueryDto {
   to?: string;
 }
 
+/** The players counted for a person over a period, a page at a time. */
+export class PlayersQueryDto extends PerformanceQueryDto {
+  /** Whose players. Only the lead and Super Admin can choose; left out, everyone's. */
+  @IsOptional()
+  @IsUUID()
+  userId?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
+}
+
 /** The daily hand-out of unassigned numbers to every telemarketer. */
 export class LeadScheduleDto {
   @IsBoolean()

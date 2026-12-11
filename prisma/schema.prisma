@@ -579,6 +579,8 @@ model Lead {
   /// Set once the number has moved on to Conversion or Retention: whoever
   /// brought the player in no longer gains from it.
   leftAcquisition   Boolean          @default(false) @map("left_acquisition")
+  /// When it moved on, for "moved to Conversion on 12 Dec".
+  leftAcquisitionAt DateTime?        @map("left_acquisition_at")
   createdById       String           @map("created_by") @db.Uuid
   organization      Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   assignedTo        User?            @relation("LeadAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)

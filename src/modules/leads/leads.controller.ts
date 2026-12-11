@@ -29,6 +29,7 @@ import {
   LeadSummaryQueryDto,
   LogCallDto,
   PerformanceQueryDto,
+  PlayersQueryDto,
   ResetFiguresDto,
 } from './dto/lead.dto';
 import { LeadPerformanceService } from './lead-performance.service';
@@ -115,6 +116,16 @@ export class LeadsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.performance.mine(query, user);
+  }
+
+  /**
+   * The players counted for a person, from their sign-up link and from the
+   * numbers they called, each once. A telemarketer gets their own.
+   */
+  @Get('players')
+  @RequirePermissions('lead:read')
+  players(@Query() query: PlayersQueryDto, @CurrentUser() user: AuthUser) {
+    return this.performance.players(query, user);
   }
 
   /** One person's calls, registrations and deposits over a period. */

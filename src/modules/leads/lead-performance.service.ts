@@ -3,10 +3,10 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CallOutcome, Prisma } from '@prisma/client';
+import { CallOutcome, LeadCategory, Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/types/auth-user.interface';
-import { PerformanceQueryDto } from './dto/lead.dto';
+import { PerformanceQueryDto, PlayersQueryDto } from './dto/lead.dto';
 import { countFromOf } from './lead-teams';
 import { LeadsService } from './leads.service';
 
@@ -312,6 +312,135 @@ export class LeadPerformanceService {
       if (day) day.deposited += row.count;
     }
     return [...byDay.values()];
+  }
+
+  /**
+   * The players behind the figures: everyone counted for a person in the
+   * period, whether they came through the person's sign-up link, a number
+   * the person called, or both. A player is one row. One who has moved on
+   * to Conversion or Retention stays on the list, with the money counted
+   * only up to the move (later deposits were never credited).
+   *
+   * A telemarketer sees their own; the lead and Super Admin choose a person
+   * or see everyone's. The totals follow the same rules as the results
+   * cards, so the list adds up to them.
+   */
+  async players(query: PlayersQueryDto, user: AuthUser) {
+    const organizationId = user.organizationId;
+    const all = user.permissions.includes('lead:read:all');
+    const userId = all ? (query.userId ?? null) : user.userId;
+    const range = this.range(query, await this.countFrom(organizationId));
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 25;
+
+    const inRange = Prisma.sql`c.occurred_at >= ${range.start}::timestamp AND c.occurred_at < ${range.end}::timestamp`;
+    // One person's list is their own record: since they joined their team.
+    const own = userId
+      ? Prisma.sql`(t.user_id IS NULL OR (c.team = t.team AND c.occurred_at >= t.since))`
+      : Prisma.sql`true`;
+    const counted = Prisma.sql`(${inRange} AND ${own})`;
+    const players = Prisma.sql`
+      SELECT c.user_id, c.lead_id, c.team,
+             min(c.occurred_at) FILTER (WHERE c.kind = 'REGISTRATION') AS registered_at,
+             min(c.occurred_at) FILTER (WHERE c.kind = 'DEPOSIT') AS first_deposit_at,
+             max(c.occurred_at) AS last_at,
+             count(*) FILTER (WHERE c.kind = 'REGISTRATION' AND ${counted})::int AS registered,
+             count(*) FILTER (WHERE c.kind = 'DEPOSIT' AND ${counted})::int AS deposit_count,
+             coalesce(sum(c.amount) FILTER (WHERE c.kind = 'DEPOSIT' AND ${counted}), 0) AS amount,
+             -- The first deposit that counted fell in the period: the
+             -- player is one of its "players who deposited".
+             coalesce(bool_or(c.kind = 'DEPOSIT' AND ${counted} AND NOT EXISTS (
+               SELECT 1 FROM lead_credits e
+               WHERE e.lead_id = c.lead_id AND e.kind = 'DEPOSIT'
+                 AND e.user_id = c.user_id AND e.team = c.team
+                 AND (e.occurred_at < c.occurred_at
+                      OR (e.occurred_at = c.occurred_at AND e.key < c.key)))), false) AS first_in_period
+      FROM lead_credits c
+      JOIN leads l ON l.id = c.lead_id AND l.deleted_at IS NULL
+      LEFT JOIN telemarketer_teams t
+        ON t.organization_id = c.organization_id AND t.user_id = c.user_id
+      WHERE c.organization_id = ${organizationId}::uuid
+        ${userId ? Prisma.sql`AND c.user_id = ${userId}::uuid` : Prisma.empty}
+      GROUP BY 1, 2, 3
+      HAVING count(*) FILTER (WHERE ${counted}) > 0`;
+
+    const [rows, [totals]] = await Promise.all([
+      this.prisma.$queryRaw<
+        Array<{
+          leadId: string;
+          phone: string;
+          name: string | null;
+          userId: string;
+          firstName: string;
+          lastName: string;
+          team: LeadCategory;
+          viaLink: boolean;
+          called: boolean;
+          registeredAt: Date | null;
+          firstDepositAt: Date | null;
+          depositCount: number;
+          amount: string;
+          category: LeadCategory;
+          movedAt: Date | null;
+        }>
+      >`
+        SELECT p.lead_id AS "leadId", l.phone, l.name,
+               p.user_id AS "userId", u.first_name AS "firstName", u.last_name AS "lastName",
+               p.team,
+               (l.via_referral AND l.credited_to_id = p.user_id) AS "viaLink",
+               EXISTS (SELECT 1 FROM lead_calls k
+                       WHERE k.lead_id = p.lead_id AND k.user_id = p.user_id) AS called,
+               p.registered_at AS "registeredAt",
+               p.first_deposit_at AS "firstDepositAt",
+               p.deposit_count AS "depositCount",
+               p.amount::text AS amount,
+               l.category,
+               -- Shown only for a player who has left the team it counted in.
+               CASE WHEN l.category <> p.team
+                    THEN coalesce(l.left_acquisition_at, l.updated_at) END AS "movedAt"
+        FROM (${players}) p
+        JOIN leads l ON l.id = p.lead_id
+        JOIN users u ON u.id = p.user_id
+        ORDER BY p.last_at DESC, p.lead_id
+        LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      this.prisma.$queryRaw<
+        Array<{
+          players: number;
+          registered: number;
+          deposited: number;
+          amount: string;
+        }>
+      >`
+        SELECT count(*)::int AS players,
+               coalesce(sum(p.registered), 0)::int AS registered,
+               count(*) FILTER (WHERE p.first_in_period)::int AS deposited,
+               coalesce(sum(p.amount), 0)::text AS amount
+        FROM (${players}) p`,
+    ]);
+
+    const total = totals?.players ?? 0;
+    return {
+      from: range.from,
+      to: range.to,
+      /** Whose list this is; null for everyone's. */
+      userId,
+      totals: {
+        players: total,
+        registered: totals?.registered ?? 0,
+        deposited: totals?.deposited ?? 0,
+        depositAmount: new Prisma.Decimal(totals?.amount ?? 0).toFixed(2),
+      },
+      items: rows.map(({ viaLink, called, amount, ...row }) => ({
+        ...row,
+        /** How the player came: the person's link, a called number, or both. */
+        source: viaLink ? (called ? 'BOTH' : 'LINK') : 'CALL',
+        depositAmount: new Prisma.Decimal(amount).toFixed(2),
+      })),
+      page,
+      limit,
+      total,
+      pages: Math.max(1, Math.ceil(total / limit)),
+    };
   }
 
   /** The moment the Super Admin last reset the figures, if ever. */

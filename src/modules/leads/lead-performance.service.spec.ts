@@ -240,3 +240,69 @@ describe('LeadPerformanceService', () => {
     expect(asked).not.toContain('2026-11-30 21:00:00.000');
   });
 });
+
+describe('LeadPerformanceService players', () => {
+  const item = {
+    leadId: 'lead-1',
+    phone: '254700000101',
+    name: null,
+    userId: 'user-a',
+    firstName: 'Amina',
+    lastName: 'Otieno',
+    team: 'ACQUISITION',
+    viaLink: true,
+    called: true,
+    registeredAt: new Date('2026-12-02T08:00:00Z'),
+    firstDepositAt: null,
+    depositCount: 0,
+    amount: '0',
+    category: 'ACQUISITION',
+    movedAt: null,
+  };
+  const totals = { players: 1, registered: 1, deposited: 0, amount: '0' };
+  const period = { from: '2026-12-01', to: '2026-12-07' };
+
+  it("gives a telemarketer their own players, whoever's they ask for", async () => {
+    const { service, prisma } = createService([[item], [totals]]);
+    const telemarketer: AuthUser = {
+      ...viewer,
+      userId: 'user-a',
+      roles: ['TELEMARKETER'],
+      permissions: ['lead:read'],
+    };
+
+    const result = await service.players(
+      { ...period, userId: 'someone-else' },
+      telemarketer,
+    );
+
+    expect(result.userId).toBe('user-a');
+    const asked = JSON.stringify(prisma.$queryRaw.mock.calls);
+    expect(asked).toContain('user-a');
+    expect(asked).not.toContain('someone-else');
+  });
+
+  it('says how each player came, and adds the page up', async () => {
+    const { service } = createService([[item], [totals]]);
+    const lead: AuthUser = {
+      ...viewer,
+      permissions: ['lead:read', 'lead:read:all'],
+    };
+
+    const result = await service.players(period, lead);
+
+    // Everyone's list for someone who sees all and names nobody.
+    expect(result.userId).toBeNull();
+    expect(result.items[0]).toEqual(
+      expect.objectContaining({ source: 'BOTH', depositAmount: '0.00' }),
+    );
+    expect(result.items[0]).not.toHaveProperty('viaLink');
+    expect(result.totals).toEqual({
+      players: 1,
+      registered: 1,
+      deposited: 0,
+      depositAmount: '0.00',
+    });
+    expect(result.pages).toBe(1);
+  });
+});

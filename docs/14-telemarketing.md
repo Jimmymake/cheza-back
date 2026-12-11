@@ -150,3 +150,15 @@ Performance and "My results" are built from `lead_credits`, not from the numbers
 - **Links are for Acquisition only.** `GET /referrals/me` returns `allowed`; `POST /referrals/me` answers 403 `REFERRAL_ACQUISITION_ONLY` for the other teams, and their links stop bringing credit.
 - **A team change starts the person again.** `telemarketer_teams` holds each person's team and `since`. On a change their owned players are released, and their own figures only count credits and calls in the new team from `since` on. Company totals keep everything.
 - `GET /leads/performance/me` (`lead:read`): the caller's own figures for `from`–`to`; the screens ask for today, this week (from Monday), this month and this year in East Africa Time. `deposited` is the number of players whose first counted deposit fell in the period; `depositAmount` sums every counted deposit.
+
+## Players list
+
+`GET /leads/players?from&to&userId&page&limit` (`lead:read`) lists the players
+counted for a person in the period: those who signed up through their link and
+those who registered after their call, one row each (`source` is `LINK`,
+`CALL` or `BOTH`). A telemarketer always gets their own; someone with
+`lead:read:all` names a person or gets everyone's. It reads the same
+`lead_credits` as the results cards, so its totals equal them. A player who
+has moved on to another team stays on the list with `movedAt`
+(`leads.left_acquisition_at`); deposits after the move were never credited, so
+the money stops at the move. The Leads page shows it as the Players tab.
